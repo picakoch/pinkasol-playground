@@ -1182,7 +1182,7 @@ function stepPart(s, dir) {
 // track, "Modifier" in place of the selected section; a section plays its loop `loops` times. Drag a
 // section's right edge: its length, in whole loops; drag it: its place;
 // tap it: back on the table (and heard), its ✕ takes it out. ▶ plays the
-// song from the selected section, ⤓ MP3 exports it: both from the same
+// song from the top, in a loop, ⤓ MP3 exports it: both from the same
 // offline rendering (engine renderSong), so the file is what was heard
 const SONG_MAX = 40, LOOPS_MAX = 32;
 const song = { sections: [], sel: -1, player: null, rendered: null, key: '', job: null, busy: '', progress: 0, rects: [], level: 0, at: -1 };
@@ -1317,8 +1317,7 @@ async function playSong() {
   try { r = await renderedSong(); } catch (e) { console.error(e); return say('Le morceau ne se prépare pas'); } finally { song.busy = ''; }
   if (!r || songKey() !== key) return; // changed meanwhile
   stopTable();
-  const from = song.sel >= 0 && song.sel < r.marks.length ? r.marks[song.sel].t0 : 0;
-  startSongAt(r, from);
+  startSongAt(r, 0); // always from the top (owner, 2026-12-18); the track then takes you anywhere
   say('Le morceau en boucle · touchez la piste pour y aller', 3500);
 }
 // The song from `t` s, in a loop: at the end of the last loop, again from
@@ -1366,7 +1365,6 @@ function followSong() {
 // the table, heard (to change it: change the table, then Modifier)
 function tapSection(i) {
   song.sel = i;
-  if (songOn()) { stopSong(); return playSong(); }
   applyPreset(song.sections[i].spec.dec);
   song.loaded = song.sections[i].id;
   presetPending = false; hint = HINT1;

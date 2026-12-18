@@ -2052,8 +2052,7 @@ async function playSong() {
   try { r = await renderedSong(); } catch (e) { console.error(e); return say('Le morceau ne se prépare pas'); } finally { song.busy = ''; }
   if (!r || songKey() !== key) return; // changed meanwhile
   stopTable();
-  const from = song.sel >= 0 && song.sel < r.marks.length ? r.marks[song.sel].t0 : 0;
-  startSongAt(r, from);
+  startSongAt(r, 0); // always from the top (owner, 2026-12-18); the track then takes you anywhere
   say('Le morceau en boucle · touchez la piste pour y aller', 3500);
 }
 function startSongAt(r, t, fadeIn = 0) {
@@ -2095,7 +2094,6 @@ function followSong() {
 }
 function tapSection(i) {
   song.sel = i;
-  if (songOn()) { stopSong(); return playSong(); }
   applyPreset(song.sections[i].spec.dec);
   song.loaded = song.sections[i].id;
   presetPending = false; hint = HINT1;
