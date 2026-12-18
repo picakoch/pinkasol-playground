@@ -1518,17 +1518,18 @@ function layoutCompact() {
   L.arrowsH = short ? 0 : ARROWS_H;
   const gap = short ? 2 : 10;
   const cw = (W - 2 * pad) / 4;
-  let kh = short ? 0 : 78;
+  L.narrow = W < 640;
+  let kh = short ? 0 : L.narrow ? 62 : 78;
   if (H - 2 * pad - (gap + hintH + tokensH + gap + bbH) - kh < 150) kh = 0;
   const ctlH = kh || tbH;
   const fixed = ctlH + gap + hintH + tokensH + gap + bbH;
   const ch = Math.max(60, Math.min(H - 2 * pad - fixed, cw * 1.25 + 24 + (short ? 16 : L.arrowsH)));
   let y = Math.max(pad, (H - fixed - ch) / 2);
   const rowW = Math.min(W - 2 * pad, 620), x0 = W / 2 - rowW / 2;
-  const ky = y + (kh ? 26 : ctlH / 2);
+  const ky = y + (kh ? (L.narrow ? 20 : 26) : ctlH / 2);
   buttons.dice = null;
   if (kh) {
-    buttons.play = { x: x0 + 28, y: ky, r: 24 };
+    buttons.play = { x: x0 + 28, y: ky, r: L.narrow ? 20 : 24 };
     buttons.reset = { x: x0 + rowW - 46, y: ky - 22, w: 44, h: 44, round: true };
   } else { // no knobs: the two side by side, centred
     buttons.play = { x: W / 2 - 30, y: ky, r: short ? 21 : 24 };
@@ -1537,7 +1538,7 @@ function layoutCompact() {
   const kx0 = x0 + 62, kx1 = x0 + rowW - 54, kgap = Math.min(120, (kx1 - kx0) / KNOBS.length);
   L.knobEnds = kgap < 80 ? null : kgap < 100 ? 4 : 12;
   KNOBS.forEach((k, i) => {
-    k.r = kh ? 20 : 0;
+    k.r = kh ? (L.narrow ? 14 : 20) : 0;
     k.x = (kx0 + kx1) / 2 + (i - (KNOBS.length - 1) / 2) * kgap;
     k.y = ky;
   });
@@ -1695,6 +1696,7 @@ function drawToken(c, x, y, d, lifted, current) {
 }
 
 function pitchKnob(inst) {
+  if (L.narrow) return null; // not on phones
   const s = spotOf(inst);
   if (!s || !s.w) return null;
   const lh = L.inline ? 32 : 18, top = s.cy - s.h / 2;
@@ -1894,7 +1896,7 @@ function drawKnobs() {
     noStroke();
     fill(on ? PAPER : FADED); textStyle(BOLD); textSize(11); textAlign(CENTER, CENTER);
     const label = k.onLabel && on ? k.onLabel(p) : k.label;
-    text(label, k.x, k.y + k.r + 16);
+    text(label, k.x, k.y + k.r + (L.narrow ? 13 : 16));
     if (k.ends && L.knobEnds != null) { // small marks at the ends (filter: low / high; tempo: − / +)
       fill(on ? PAPER : FADED); textSize(k.ends[0].length > 1 ? 9 : 13);
       const e = L.knobEnds;
@@ -1925,10 +1927,11 @@ function drawResetButton() {
   fill(idle ? FADED : PAPER);
   if (r.round) { // a small paper disc, its name under it like the knobs'
     const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
-    roughEllipse(cx, cy, 17, 17, 1390, 0.8);
+    const rr = L.narrow ? 14 : 17;
+    roughEllipse(cx, cy, rr, rr, 1390, 0.8);
     fill(BLUE); textStyle(BOLD); textSize(20); textAlign(CENTER, CENTER);
     text('↺', cx, cy);
-    if (KNOBS[0].r) { fill(idle ? FADED : PAPER); textSize(11); text('RESET', cx, KNOBS[0].y + KNOBS[0].r + 16); }
+    if (KNOBS[0].r) { fill(idle ? FADED : PAPER); textSize(11); text('RESET', cx, KNOBS[0].y + KNOBS[0].r + (L.narrow ? 13 : 16)); }
     return;
   }
   roughRect(r.x + 2, r.y + 8, r.w - 4, r.h - 16, 1390, 1);
