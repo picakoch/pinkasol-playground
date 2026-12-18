@@ -1856,7 +1856,7 @@ function resetFx() {
 
 function drawKeepButton() {
   bandButton(buttons.add, '+', 'AJOUTER', true, addPop, 1300);
-  bandButton(buttons.modify, '✎', 'MODIFIER', !!song.sections[song.sel], modPop, 1305);
+  bandButton(buttons.modify, '✎', 'MODIFIER', canModify(), modPop, 1305);
 }
 function bandButton(k, sign, label, on, popAt, seed) {
   if (!k || !k.w) return;
@@ -1905,8 +1905,7 @@ function sectionOf(code, loops) {
   const spec = sectionSpec(code);
   if (!spec || !spec.items.some((it) => it.gain > 0)) return null;
   const plan = eng.songPlan({ ...spec, loops: 1 });
-  const n = loops || Math.max(1, Math.round(8 / (plan.unit / plan.bar)));
-  return { id: ++secSeq, code, spec, plan, loops: Math.min(LOOPS_MAX, n) };
+  return { id: ++secSeq, code, spec, plan, loops: Math.min(LOOPS_MAX, loops || 1) };
 }
 const secDur = (sec) => sec.plan.unit * sec.loops;
 const songLength = () => song.sections.reduce((a, s) => a + secDur(s), 0);
@@ -1921,6 +1920,7 @@ function addSection(code = encodePreset()) {
   if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
   song.sections.push(sec);
   song.sel = song.sections.length - 1;
+  song.loaded = sec.id;
   songChanged();
   say(`Section ${song.sections.length} ajoutée au morceau`);
   return true;
@@ -1930,15 +1930,23 @@ function keepTable() {
   if (!eng) return;
   if (addSection()) { addPop = millis(); presetPending = false; }
 }
+function canModify() {
+  const sec = song.sections[song.sel];
+  return !!(eng && sec && sec.id === song.loaded && !songOn() && encodePreset() !== sec.code);
+}
 function modifySection() {
   if (!eng) return;
-  if (!song.sections[song.sel]) return say("Touchez d'abord une section de la piste, puis MODIFIER");
+  if (!canModify()) {
+    const sec = song.sections[song.sel];
+    return say(sec && sec.id === song.loaded ? `Changez la table : MODIFIER enregistre la section ${song.sel + 1}` : "Touchez d'abord une section de la piste, changez-la, puis MODIFIER", 3000);
+  }
   if (replaceSection(song.sel)) { modPop = millis(); presetPending = false; }
 }
 function replaceSection(i, code = encodePreset()) {
   const old = song.sections[i], sec = old && sectionOf(code, old.loops);
   if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
   song.sections[i] = sec;
+  song.loaded = sec.id;
   songChanged();
   say(`Section ${i + 1} modifiée`);
   return true;
@@ -2040,6 +2048,7 @@ function tapSection(i) {
   song.sel = i;
   if (songOn()) { stopSong(); return playSong(); }
   applyPreset(song.sections[i].spec.dec);
+  song.loaded = song.sections[i].id;
   presetPending = false; hint = HINT1;
   startTable();
   say(`Section ${i + 1} sur la table · changez-la, puis MODIFIER`, 3000);
