@@ -638,7 +638,7 @@ function layoutCompact() {
   if (back) back.style.display = 'none';
   const short = H < 420;
   // top: play / stop, the effects' knobs and ↺ on one row (owner,
-  // 2026-12-18: more compact); bottom: the song, ♥ Garder, its track and its
+  // 2026-12-18: more compact); bottom: the song, + Ajouter, Modifier, its track and its
   // buttons (all >= 44 px): on one line when wide or short, else the
   // buttons over the track
   const tbH = short ? 46 : 54;
@@ -668,7 +668,7 @@ function layoutCompact() {
       lines = 2;
     }
   });
-  const titleH = lines * (ts + 2) + 4;
+  const titleH = lines * (ts + 2) + TOKEN_GAP;
   L.tokTitles = true; L.tokSize = ts; L.tokD = d; L.tokSlot = slot;
   const tokensH = rows * (d + titleH) + (rows - 1) * 6;
   // the instruction: one or two lines, >= 9 px
@@ -738,25 +738,32 @@ function layoutCompact() {
     c.y = y + Math.floor(i / perRow) * (d + titleH + 6);
   });
   y += tokensH + gap;
-  // the song: ♥ GARDER, ▶ (the song), the track, ⤓ MP3
-  const kw = 112, ew = 72;
+  // the song: + AJOUTER, MODIFIER (owner, 2026-12-18: Garder split in
+  // two), ▶ MORCEAU, the track, ⤓ MP3
+  const aw = 86, mw = 92, pw = 100, ew = 70;
   if (oneRow) {
     const by = y + (bbH - 44) / 2;
-    buttons.keep = { x: pad, y: by, w: kw, h: 44 };
-    buttons.songPlay = { x: pad + kw + 4, y: by, w: 104, h: 44 };
+    buttons.add = { x: pad, y: by, w: aw, h: 44 };
+    buttons.modify = { x: pad + aw + 4, y: by, w: mw, h: 44 };
+    buttons.songPlay = { x: pad + aw + mw + 8, y: by, w: pw, h: 44 };
     buttons.export = { x: W - pad - ew, y: by, w: ew, h: 44 };
-    L.track = { x: pad + kw + 114, y: y + 3, w: W - 2 * pad - kw - 114 - ew - 6, h: bbH - 6 };
-  } else {
-    buttons.keep = { x: pad, y, w: kw, h: 44 };
-    buttons.songPlay = { x: pad + kw + 6, y, w: 104, h: 44 };
+    const tx = pad + aw + mw + pw + 16;
+    L.track = { x: tx, y: y + 3, w: W - pad - ew - 6 - tx, h: bbH - 6 };
+  } else { // the four buttons over the track, spread
+    const g = Math.max(2, (W - 2 * pad - aw - mw - pw - ew) / 3);
+    buttons.add = { x: pad, y, w: aw, h: 44 };
+    buttons.modify = { x: pad + aw + g, y, w: mw, h: 44 };
+    buttons.songPlay = { x: pad + aw + mw + 2 * g, y, w: pw, h: 44 };
     buttons.export = { x: W - pad - ew, y, w: ew, h: 44 };
     L.track = { x: pad, y: y + 50, w: W - 2 * pad, h: 54 };
   }
+  buttons.keep = buttons.add; // the song's band starts there
   buttons.tempo = { x: -999, y: -999, w: 0, h: 0 };
   buttons.key = { x: -999, y: -999, w: 0, h: 0 };
 }
 const ARROWS_H = 40;
 const BADGE_GAP = 9; // between an instrument's song badge and its title
+const TOKEN_GAP = 8; // between a song token and its name under it (owner, 2026-12-18)
 
 function drawCompact() {
   background(BLUE);
@@ -861,7 +868,7 @@ function drawToken(c, x, y, d, lifted, current) {
     fill(PAPER); textAlign(CENTER, TOP); textStyle(BOLD); textSize(L.tokSize);
     (c.lines || [c.title]).forEach((ln, i) => {
       if (textWidth(ln) > c.w - 4) compactIssues.push('token ' + ln);
-      text(ln, x, y + d / 2 + 4 + i * (L.tokSize + 2));
+      text(ln, x, y + d / 2 + TOKEN_GAP + i * (L.tokSize + 2));
     });
   }
 }
@@ -1084,20 +1091,22 @@ function resetFx() {
   say('Effets remis à zéro');
 }
 
+// + AJOUTER and MODIFIER: paper buttons, an orange sign that jumps when
+// the table goes onto the song; MODIFIER faded without a section selected
 function drawKeepButton() {
-  const k = buttons.keep;
+  bandButton(buttons.add, '+', 'AJOUTER', true, addPop, 1300);
+  bandButton(buttons.modify, '✎', 'MODIFIER', !!song.sections[song.sel], modPop, 1305);
+}
+function bandButton(k, sign, label, on, popAt, seed) {
   if (!k || !k.w) return;
-  const hot = !drag && (mouseX / U) >= k.x && (mouseX / U) <= k.x + k.w && (mouseY / U) >= k.y && (mouseY / U) <= k.y + k.h;
-  fill(PAPER);
-  roughRect(k.x + 2, k.y + 4, k.w - 4, k.h - 8, 1300, 1);
-  textStyle(BOLD); textSize(13); textAlign(CENTER, CENTER);
-  const label = 'GARDER', hw = textWidth('♥ ');
-  const x0 = k.x + k.w / 2 - textWidth('♥ ' + label) / 2;
-  // the heart jumps when the table goes onto the song
-  const since = (millis() - keepPop) / 1000, pop = since < 0.4 ? Math.sin(Math.PI * since / 0.4) : 0;
-  fill(ORANGE); textAlign(LEFT, CENTER); textSize(13 * (1 + pop * 0.6)); text('♥', x0 - pop * 3, k.y + k.h / 2 - 1 - (hot ? 1 : 0) - pop * 3);
-  textSize(13);
-  fill(BLUE); text(label, x0 + hw, k.y + k.h / 2 - 1);
+  fill(on ? PAPER : FADED);
+  roughRect(k.x + 2, k.y + 4, k.w - 4, k.h - 8, seed, 1);
+  textStyle(BOLD); textSize(13); textAlign(LEFT, CENTER);
+  const hw = textWidth(sign + ' ');
+  const x0 = k.x + k.w / 2 - textWidth(sign + ' ' + label) / 2, cy = k.y + k.h / 2 - 1;
+  const since = (millis() - popAt) / 1000, pop = since < 0.4 ? Math.sin(Math.PI * since / 0.4) : 0;
+  fill(on ? ORANGE : BLUE); textSize(13 * (1 + pop * 0.6)); text(sign, x0 - pop * 3, cy - pop * 3);
+  textSize(13); fill(BLUE); text(label, x0 + hw, cy);
 }
 
 // Compact: the part of an instrument's song, one step back or on
@@ -1112,8 +1121,8 @@ function stepPart(s, dir) {
 }
 
 // ---------- the song: tables one after the other (owner, 2026-12-18) ----------
-// "♥ Garder" puts the table as it is (its preset code) at the end of the
-// track; a section plays its loop `loops` times. Drag a
+// "+ Ajouter" puts the table as it is (its preset code) at the end of the
+// track, "Modifier" in place of the selected section; a section plays its loop `loops` times. Drag a
 // section's right edge: its length, in whole loops; drag it: its place;
 // tap it: back on the table (and heard), its ✕ takes it out. ▶ plays the
 // song from the selected section, ⤓ MP3 exports it: both from the same
@@ -1166,19 +1175,25 @@ function addSection(code = encodePreset()) {
   say(`Section ${song.sections.length} ajoutée au morceau`);
   return true;
 }
-// ♥ Garder: the table as it is, at the end of the song (owner, 2026-12-18:
-// no panel, no link any more)
+// + AJOUTER: the table as it is, at the end of the song; MODIFIER: the
+// table as it is in place of the selected section, its length kept (owner,
+// 2026-12-18: no panel, no link any more)
+let addPop = -1e9, modPop = -1e9;
 function keepTable() {
   if (!eng) return;
-  if (addSection()) { keepPop = millis(); presetPending = false; }
+  if (addSection()) { addPop = millis(); presetPending = false; }
 }
-let keepPop = -1e9;
+function modifySection() {
+  if (!eng) return;
+  if (!song.sections[song.sel]) return say("Touchez d'abord une section de la piste, puis MODIFIER");
+  if (replaceSection(song.sel)) { modPop = millis(); presetPending = false; }
+}
 function replaceSection(i, code = encodePreset()) {
   const old = song.sections[i], sec = old && sectionOf(code, old.loops);
   if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
   song.sections[i] = sec;
   songChanged();
-  say(`Section ${i + 1} remplacée`);
+  say(`Section ${i + 1} modifiée`);
   return true;
 }
 function removeSection(i) {
@@ -1227,7 +1242,7 @@ async function renderedSong() {
 async function playSong() {
   if (song.busy) return;
   if (songOn()) { stopSong(); return say('Morceau arrêté'); }
-  if (!song.sections.length) return say('Le morceau est vide : touchez ♥ Garder pour y mettre la table', 3500);
+  if (!song.sections.length) return say('Le morceau est vide : touchez + AJOUTER pour y mettre la table', 3500);
   const key = songKey();
   song.busy = 'play'; song.progress = 0;
   let r;
@@ -1280,20 +1295,20 @@ function followSong() {
   return t;
 }
 // A tap on a section: playing, the song jumps there; else that table on
-// the table, heard (to change it: Garder → Remplacer la section)
+// the table, heard (to change it: change the table, then Modifier)
 function tapSection(i) {
   song.sel = i;
   if (songOn()) { stopSong(); return playSong(); }
   applyPreset(song.sections[i].spec.dec);
   presetPending = false; hint = HINT1;
   startTable();
-  say(`Section ${i + 1} sur la table`);
+  say(`Section ${i + 1} sur la table · changez-la, puis MODIFIER`, 3000);
 }
 // ⤓ MP3: the song rendered, encoded (192 kbps), handed out as a file
 let dlWaiting = false, dlTimer = null;
 async function exportSong() {
   if (song.busy) return;
-  if (!song.sections.length) return say('Le morceau est vide : touchez ♥ Garder pour y mettre la table', 3500);
+  if (!song.sections.length) return say('Le morceau est vide : touchez + AJOUTER pour y mettre la table', 3500);
   if (!window.Mp3Encoder) return say("L'export MP3 n'est pas encore là");
   song.busy = 'export'; song.progress = 0;
   try {
@@ -1368,7 +1383,7 @@ function drawSong() {
   fill(255, 255, 255, 22); rect(T.x, T.y, T.w, T.h, 3);
   song.rects = [];
   if (!has) {
-    const f = fitLines('♥ Garder : la table s’ajoute ici, votre morceau se construit', T.w - 16, 11);
+    const f = fitLines('+ Ajouter : la table s’ajoute ici, votre morceau se construit', T.w - 16, 11);
     fill(FADED); textSize(f.size); textAlign(CENTER, CENTER);
     f.lines.forEach((l, i) => text(l, T.x + T.w / 2, T.y + T.h / 2 + (i - (f.lines.length - 1) / 2) * (f.size + 3)));
     return;
@@ -1536,7 +1551,7 @@ function setup() {
   window.spots = spots;
   window.song = song;
   window.songApi = { addSection, replaceSection, removeSection, moveSection, setLoops, playSong, stopSong, exportSong, renderedSong, tapSection, songLength, secDur };
-  window.table = { encodePreset, decodePreset, applyPreset, keep: keepTable, stepPart, get presetPending() { return presetPending; }, toggleAlign, get sliders() { return !!L.sliders; }, get compact() { return !!L.compact; }, get issues() { return compactIssues; }, singleSong, tapToken, get running() { return running; }, get tempoOn() { return tempoOn; }, get keyOn() { return keyOn; }, toggleKey, synthShift, wholeTrack, choosePart, randomTable, rollTable, mainButton, offered, plays, toggleTempo, rowSpotAt };
+  window.table = { encodePreset, decodePreset, applyPreset, keep: keepTable, modify: modifySection, stepPart, get presetPending() { return presetPending; }, toggleAlign, get sliders() { return !!L.sliders; }, get compact() { return !!L.compact; }, get issues() { return compactIssues; }, singleSong, tapToken, get running() { return running; }, get tempoOn() { return tempoOn; }, get keyOn() { return keyOn; }, toggleKey, synthShift, wholeTrack, choosePart, randomTable, rollTable, mainButton, offered, plays, toggleTempo, rowSpotAt };
   layout();
 }
 function windowResized() { resizeCanvas(windowWidth, windowHeight); layout(); }
@@ -2235,8 +2250,8 @@ function down(e) {
     e.target.setPointerCapture(e.pointerId);
     return;
   }
-  const kp = buttons.keep;
-  if (kp && x >= kp.x && x <= kp.x + kp.w && y >= kp.y && y <= kp.y + kp.h) { drag = { kind: 'keep' }; return; }
+  if (inRect(buttons.add, x, y)) { drag = { kind: 'keep' }; return; }
+  if (inRect(buttons.modify, x, y)) { drag = { kind: 'modify' }; return; }
   if (inRect(buttons.songPlay, x, y)) { drag = { kind: 'songplay' }; return; }
   if (inRect(buttons.export, x, y)) { drag = { kind: 'export' }; return; }
   const sd = songDown(x, y);
@@ -2308,6 +2323,7 @@ function up(e) {
   if (d.kind === 'slider') return;
   if (d.kind === 'play') return mainButton();
   if (d.kind === 'keep') return keepTable();
+  if (d.kind === 'modify') return modifySection();
   if (d.kind === 'songplay') return playSong();
   if (d.kind === 'export') return exportSong();
   if (d.kind === 'seek') return;
