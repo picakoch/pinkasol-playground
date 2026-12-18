@@ -1487,8 +1487,8 @@ function layoutCompact() {
   if (back) back.style.display = 'none';
   const short = H < 420;
   const tbH = short ? 46 : 54;
-  const oneRow = short || W >= 640;
-  const bbH = short ? 46 : oneRow ? 60 : 44 + 6 + 54;
+  const oneRow = W >= 640;
+  const bbH = oneRow ? (short ? 46 : 60) : short ? 44 + 4 + 40 : 44 + 6 + 54;
   if (short) pad = 5;
   const perRow = (W - 2 * pad) / 10 >= 56 ? 10 : 5;
   const rows = 10 / perRow;
@@ -1582,7 +1582,7 @@ function layoutCompact() {
     buttons.modify = { x: pad + aw + g, y, w: mw, h: 44 };
     buttons.songPlay = { x: pad + aw + mw + 2 * g, y, w: pw, h: 44 };
     buttons.export = { x: W - pad - ew, y, w: ew, h: 44 };
-    L.track = { x: pad, y: y + 50, w: W - 2 * pad, h: 54 };
+    L.track = { x: pad, y: y + (short ? 48 : 50), w: W - 2 * pad, h: short ? 40 : 54 };
   }
   buttons.keep = buttons.add; // the song's band starts there
   buttons.tempo = { x: -999, y: -999, w: 0, h: 0 };
@@ -2339,6 +2339,18 @@ function songUp(d) {
   moveSection(d.i, dropIndex(d.x, d.i));
 }
 
+const NOT_REALLY = { '05_Malavista': ['synth'] };
+function dropStems(e) {
+  for (const [id, insts] of Object.entries(NOT_REALLY)) {
+    const t = e.byId[id];
+    if (!t) continue;
+    (t.parts || []).forEach((p) => {
+      insts.forEach((i) => { delete p.files[i]; });
+      p.playing = (p.playing || []).filter((i) => !insts.includes(i));
+    });
+  }
+}
+
 function setup() {
   pixelDensity(Math.min(2, displayDensity()));
   const c = createCanvas(windowWidth, windowHeight);
@@ -2354,8 +2366,10 @@ function setup() {
   });
   noiseSeed(7);
   textFont(FONT);
+  if (window.parent !== window) { try { window.parent.postMessage({ tf: 'code-size', fill: true }, '*'); } catch (e) { /* no page */ } }
   Pinkasol.engine({ manifest: PINKASOL_MANIFEST, base: "https://media.tilefolio.com/i1/" }).then((e) => {
     eng = window.eng = e;
+    dropStems(e);
     eng.tempoMatch = tempoOn;
     cards = e.tracks.map((t, i) => ({ id: t.id, title: t.title.toUpperCase(), i, x: 0, y: 0, w: 0, h: 0, shake: 0 }));
     window.cards = cards;
