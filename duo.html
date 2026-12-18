@@ -429,6 +429,8 @@ function wholeTrack(id) {
   if (n > 1 && k === now) k = (k + 1 + Math.floor(Math.random() * (n - 1))) % n;
   if (lastWhole && lastWhole.id === id && singleSong() === id) k = (lastWhole.k + 1) % n;
   lastWhole = { id, k };
+  // the song as it is: the synth's and the bass's tuning back to noon (owner, 2026-12-18)
+  PITCHED.forEach((i) => { pitch[i] = 0; });
   const extra = [];
   spots.forEach((s) => {
     if (accepts(s, id)) {
