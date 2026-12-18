@@ -1878,7 +1878,7 @@ function setKnob(k, p) { // p: the position, 0..1
 }
 
 const knobRest = (k) => (k.bipolar ? 0.5 : 0);
-const fxAtRest = () => !eng || KNOBS.every((k) => Math.abs(knobPos(k) - knobRest(k)) < 1e-6);
+const fxAtRest = () => !eng || (KNOBS.every((k) => Math.abs(knobPos(k) - knobRest(k)) < 1e-6) && PITCHED.every((i) => !pitch[i]));
 function drawResetButton() {
   const r = buttons.reset;
   if (!r) return;
@@ -1899,8 +1899,11 @@ function drawResetButton() {
 function resetFx() {
   const tempoMoved = Math.abs(knobPos(KNOBS[3]) - 0.5) > 1e-6;
   KNOBS.forEach((k) => setKnob(k, knobRest(k)));
+  const tuned = PITCHED.filter((i) => pitch[i]);
+  tuned.forEach((i) => { pitch[i] = 0; });
   if (tempoMoved) settleTempo();
-  say('Effets remis à zéro');
+  else if (running && tuned.length) launch(tuned.map(spotOf).filter((s) => s.track));
+  say('Effets et pitch remis à zéro');
 }
 
 function drawKeepButton() {
