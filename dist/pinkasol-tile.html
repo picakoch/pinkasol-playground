@@ -25,23 +25,9 @@
   #keep .row { display: flex; gap: 10px; flex-wrap: wrap; }
   #keep button { min-height: 44px; padding: 0 16px; border: 0; background: #174596; color: #fdfdfd; font: inherit; letter-spacing: .04em; cursor: pointer; }
   #keep button.light { background: #7f97c7; }
+  #keep button[hidden] { display: none; }
 </style>
 <script>
-// Pinkasol sound engine — shared by the three experiences (duo, ciel,
-// collage). Plain Web Audio, no library. In a tile it is inlined by
-// tools/build.py (a tile is one file); here it is /lib/pinkasol-engine.js.
-//
-//   const eng = await Pinkasol.engine();          // loads the manifest
-//   canvas.onpointerdown = () => eng.unlock();    // first gesture: sound on
-//   const v = eng.play(eng.piece('01_Rototo', 'drums'));
-//   v.level(); v.stop();
-//
-// Time: the first bar-based loop that starts sets the CLOCK (its bar
-// length, its start). Every later piece starts on the clock's next bar
-// (opts.quant: 'bar' | 'half' | 'beat' | 'now'). A bar-based piece whose
-// tempo is within MATCH of the clock's is resampled to it (playbackRate:
-// a slight pitch shift, < 1.4 semitone); further away it plays at its own
-// speed (still starting on a bar line). Rubato pieces ("free") never sync.
 (function () {
   'use strict';
 
@@ -50,7 +36,6 @@
   const KEYS = ['C', 'Db', 'D', 'Eb', 'E', 'F', 'Gb', 'G', 'Ab', 'A', 'Bb', 'B'];
   const ALIASES = { 'C#': 'Db', 'D#': 'Eb', 'F#': 'Gb', 'G#': 'Ab', 'A#': 'Bb' };
 
-  // "G minor" -> its relative major's index on the circle of fifths
   function fifths(key) {
     const [note, mode] = String(key).split(' ');
     let i = KEYS.indexOf(ALIASES[note] || note);
@@ -59,9 +44,6 @@
     return (i * 7) % 12;
   }
 
-  // Semitones to move key `from` so it sits with key `to`: the same key or
-  // its relative ideally, else one fifth apart, with the smallest move
-  // (0 when already close). "G major" -> "Ab minor": +1 ... in -5..+6
   function keyShift(from, to) {
     const [note, mode] = String(from).split(' ');
     const i = KEYS.indexOf(ALIASES[note] || note);
@@ -70,15 +52,12 @@
     for (let n = -5; n <= 6; n++) {
       const x = fifths(`${KEYS[(i + n + 12) % 12]} ${mode}`), y = fifths(to);
       const d = Math.min(Math.abs(x - y) % 12, 12 - (Math.abs(x - y) % 12));
-      // a step on the circle of fifths costs 3 semitones of shift: a big
-      // transposition sounds grainy, a fifth apart is fine
       const score = d * 3 + Math.abs(n);
       if (score < bestScore || (score === bestScore && Math.abs(n) < Math.abs(best))) { best = n; bestScore = score; }
     }
     return best;
   }
 
-  // Same key, relative major/minor, or one fifth apart
   function compatible(a, b) {
     const x = fifths(a), y = fifths(b);
     if (x === null || y === null) return true;
@@ -86,9 +65,6 @@
     return Math.min(d, 12 - d) <= 1;
   }
 
-  // Time-stretch keeping the pitch (WSOLA): `alpha` = new length / old.
-  // Plain JS on the main thread (the box allows no worklet): ~50 ms for a
-  // 16 s stereo part. Clean within ±15 %, a little grainy beyond
   function stretch(ctx, buf, alpha) {
     const sr = buf.sampleRate, chs = buf.numberOfChannels, inLen = buf.length;
     const N = 2048, Hs = N / 2, Ha = Hs / alpha, tol = 384, L = 384;
@@ -105,7 +81,6 @@
       const nominal = Math.round(k * Ha);
       let best = Math.min(nominal, inLen - 1);
       if (k > 0) {
-        // the input frame that best continues the previous one
         const natural = prev + Hs;
         let bestC = -Infinity;
         for (let d = -tol; d <= tol; d += 3) {
@@ -121,7 +96,6 @@
         for (let i = 0; i < N; i++) {
           const a = best + i, b = at + i;
           if (a >= inLen || b >= outLen) break;
-          // the first frame starts at full level (the loop's first beat)
           y[b] += x[a] * (k === 0 && i < Hs ? 1 : win[i]);
         }
       }
@@ -150,19 +124,12 @@
     masterAnalyser.fftSize = 1024;
     master.connect(limiter).connect(masterAnalyser).connect(ctx.destination);
 
-    // Effects on the whole table (owner, 2026-11-24), between the master and
-    // the limiter: high-pass, low-pass, then dry + a delay and a reverb send.
-    // fx.set(name, 0..1): 0 = no effect at all
     const hp = ctx.createBiquadFilter(); hp.type = 'highpass'; hp.frequency.value = 10; hp.Q.value = 0.7;
     const lp = ctx.createBiquadFilter(); lp.type = 'lowpass'; lp.frequency.value = 22000; lp.Q.value = 0.7;
     const delay = ctx.createDelay(2), feedback = ctx.createGain(), delaySend = ctx.createGain();
     const verb = ctx.createConvolver(), verbSend = ctx.createGain(), dry = ctx.createGain();
     delaySend.gain.value = 0; verbSend.gain.value = 0; feedback.gain.value = 0.3; delay.delayTime.value = 0.375;
     master.disconnect();
-    // While the tempo knob turns, the voices play faster / slower (varispeed)
-    // and this corrects their pitch live: two delay lines whose delay ramps
-    // (a sawtooth, 0.1 s), crossfaded ("Jungle", C. Wilson). Only between a
-    // knob move and the bar where stretched copies take over: pdry / pwet
     const pdry = ctx.createGain(), pwet = ctx.createGain();
     pwet.gain.value = 0;
     const shifter = pitchShifter(ctx);
@@ -173,8 +140,6 @@
     lp.connect(delaySend).connect(delay).connect(limiter);
     delay.connect(feedback).connect(delay);
     lp.connect(verbSend).connect(verb).connect(limiter);
-    // the reverb's room: 3.4 s of stereo noise fading out (a short gap
-    // first, a slow, dense tail: it must be heard on a full mix)
     const ir = ctx.createBuffer(2, Math.floor(ctx.sampleRate * 3.4), ctx.sampleRate);
     const pre = Math.floor(ctx.sampleRate * 0.02);
     for (let c = 0; c < 2; c++) {
@@ -184,22 +149,17 @@
     verb.buffer = ir;
     const fxv = { reverb: 0, delay: 0, filter: 0, tempo: 0 };
     const smooth = (param, v) => param.setTargetAtTime(v, ctx.currentTime, 0.03);
-    // the delay: a dotted eighth of the table's beat (0.375 s without a clock)
     function syncDelay() {
       const beat = clock ? clock.bar / (clock.beats || 4) : 0.5;
       let t = beat * 0.75;
       while (t > 1.5) t /= 2;
       smooth(delay.delayTime, t);
     }
-    // Every voice and the clock f times faster from now, phases kept; the
-    // pitch corrected by the shifter until the next (stretched) start
     let liveF = 1; // the voices' varispeed since their start
     function respeed(f) {
       const now = ctx.currentTime;
       if ([...voices].some((v) => v.src)) {
         liveF *= f;
-        // back at the voices' own speed: no correction (the two lines would
-        // add up in phase)
         const on = Math.abs(liveF - 1) > 0.002;
         if (on) shifter.setPitch(1 / liveF);
         smooth(pwet.gain, on ? 1 : 0); smooth(pdry.gain, on ? 0 : 1);
@@ -222,16 +182,8 @@
       set(name, v) {
         v = Math.min(1, Math.max(name === 'filter' || name === 'tempo' ? -1 : 0, v));
         fxv[name] = v;
-        // the reverb: up to 3x the signal into the room (the convolver
-        // normalises its impulse: quiet), the dry part down to 70 %
         if (name === 'reverb') { smooth(verbSend.gain, v * 3); smooth(dry.gain, 1 - v * 0.3); }
         if (name === 'delay') { smooth(delaySend.gain, v * 0.7); smooth(feedback.gain, 0.2 + v * 0.35); syncDelay(); }
-        // the filter, -1..1: 0 nothing cut; below 0 a low-pass from 18 kHz
-        // down to 250 Hz, above 0 a high-pass from 40 Hz up to 2.5 kHz
-        // (exponential); one of them at a time
-        // the tempo, -1..1: x0.71 to x1.41 (2^(v/2)). Right away the whole
-        // table plays faster / slower (varispeed: the pitch moves too); the
-        // caller then restarts it on the next bar, stretched (pitch kept)
         if (name === 'tempo') {
           const ns = 2 ** (v / 2), f = ns / speed;
           speed = ns;
@@ -252,18 +204,10 @@
     const voices = new Set();
     let clock = null; // { t0, bar, beats, tempo, track }
     let leading = null; // Promise: the clock's first piece is loading
-    // Tempo matching: bar-based pieces are time-stretched (pitch kept) to
-    // the clock's bar, whatever their tempo. Off: ±MATCH varispeed only
     let tempoMatch = false;
-    // The tempo knob: the whole table faster or slower, pitch kept (the
-    // leading piece stretched to its bar / speed, the others follow the
-    // clock as usual). Takes effect at the next start
     let speed = 1;
     const sped = () => Math.abs(speed - 1) > 0.003;
     const stretched = new Map(); // "file|alpha" -> Promise<AudioBuffer>
-    // The buffer to play for `p`: stretched to `bar` (tempo matching, or
-    // null) and transposed by p.semitones (stretched by the pitch ratio,
-    // then played that much faster: same length, new pitch)
     function stretchedFor(p, bar) {
       const ratio = 2 ** ((p.semitones || 0) / 12);
       const alphaT = bar ? (bar * p.bars) / p.loop_end : 1;
@@ -283,8 +227,6 @@
     function load(piece) {
       const f = piece.file;
       if (!decoded.has(f)) {
-        // manifest.urls: each file's address in the site's media library
-        // (the tile build), else base + file (the playground)
         decoded.set(f, fetch((manifest.urls && manifest.urls[f]) || base + f)
           .then((r) => { if (!r.ok) throw new Error(`${f}: ${r.status}`); return r.arrayBuffer(); })
           .then((b) => ctx.decodeAudioData(b)));
@@ -309,7 +251,6 @@
     const instruments = (trackId) => [...new Set(pieces(trackId).map((p) => p.inst))];
     const trackOf = (p) => byId[p.file.split('/')[0]];
 
-    // The next quantised time on the clock, at least `lead` s from now
     function nextTime(quant = 'bar', lead = 0.06) {
       const now = ctx.currentTime + lead;
       if (!clock || quant === 'now') return now;
@@ -341,8 +282,6 @@
       const v = {
         piece: p, track, inst: p.inst, rate, loop, gain, analyser,
         playing: true, ready: false, startsAt: null, src: null, target: o.gain ?? 1, loopLen: p.loop_end,
-        // where the loop starts in the buffer (a part file's lead-in, scaled
-        // like the rest when stretched)
         offset: p.offset || 0,
         level() {
           analyser.getByteTimeDomainData(td);
@@ -354,7 +293,6 @@
         setGain(x, time = 0.15) {
           v.target = x;
           if (!v.ready) return; // the fade-in, when scheduled, goes to target
-          // Never cancel the fade-in still to come (a start on the next bar)
           const from = Math.max(ctx.currentTime, v.startsAt + v.fadeIn);
           gain.gain.cancelScheduledValues(from);
           gain.gain.setTargetAtTime(x, from, time / 3);
@@ -368,14 +306,11 @@
           gain.gain.setTargetAtTime(0, t, fade / 4);
           if (v.src) v.src.stop(t + fade + 0.1);
           setTimeout(() => { try { gain.disconnect(); } catch (e) { /* gone */ } }, (t - ctx.currentTime + fade + 0.3) * 1000);
-          // The clock goes when the last loop has really stopped (a stop on
-          // the next bar keeps it until then: what starts meanwhile syncs)
           const later = Math.max(0, t - ctx.currentTime);
           const release = () => { if (![...voices].some((x) => x.loop && !x.piece.free)) clock = null; emit(); };
           if (later > 0.01) setTimeout(release, later * 1000); else release();
           emit();
         },
-        // Seconds into the piece's loop now (for visuals), null before start
         position() {
           if (!v.startsAt || ctx.currentTime < v.startsAt) return null;
           const len = v.loopLen / v.rate;
@@ -385,20 +320,14 @@
       };
       voices.add(v);
 
-      // The first bar-based loop leads; others started meanwhile wait for it
       const lead = !clock && !leading && loop && !p.free && o.sync !== false;
       const loaded = load(p);
-      // the others wait for the leader's CLOCK (not only its file: a leader
-      // stretched by the tempo knob sets it later)
       let leadDone = null;
       if (lead) leading = new Promise((r) => { leadDone = r; });
       const mine = leading;
       const endLead = () => { if (leadDone) { leadDone(); leadDone = null; if (leading === mine) leading = null; } };
       Promise.all([loaded, lead ? null : synced ? leading : null]).then(async ([buf]) => {
         if (!v.playing) return;
-        // Tempo matching: the stretched copy, exactly the clock's bars long;
-        // a transposed piece (p.semitones): stretched by the pitch ratio and
-        // played that much faster. loopLen is in the buffer's seconds
         const tempoMatched = !lead && synced && matches(p, track);
         const leadSped = lead && sped(); // the tempo knob: the leader stretched
         if (tempoMatched || p.semitones || leadSped) {
@@ -415,7 +344,6 @@
         src.buffer = buf;
         if (loop) { src.loop = true; src.loopStart = v.offset; src.loopEnd = Math.min(v.offset + v.loopLen, buf.duration); }
         src.connect(gain);
-        // (not on a transposed piece: varispeed would bend its new pitch)
         if (!lead && synced && !v.stretched && !p.semitones && clock && track.meter === clock.beats) {
           const r = clock.tempo / track.tempo;
           if (Math.abs(r - 1) <= MATCH) { rate *= r; v.rate = rate; }
@@ -442,21 +370,10 @@
       return v;
     }
 
-    // A track's part: its stems, loaded first, then started on the same
-    // sample (next bar of the clock, or now when there is none; the first
-    // one leads). `olds` stop at that moment. Returns the voices
-    // o.immediate: now, not on the next bar: the clock restarts from this
-    // moment (the first piece leads) and `olds` fade out in 30 ms. Give it
-    // the whole table so every instrument restarts together
     async function playTogether(list, o = {}, olds = []) {
       list = list.filter(Boolean);
       await Promise.all(list.map((p) => load(p)));
       if (o.immediate) { clock = null; leading = null; }
-      // Stretch before choosing the moment: no piece may start late. The
-      // first piece leads when there is no clock (put the drums first)
-      // Prepare every stretched/transposed buffer exactly as play() will
-      // ask for it, before choosing the moment: no piece may start late.
-      // The first piece leads when there is no clock (put the drums first)
       const head = list[0];
       const bar = clock ? clock.bar : head.loop_end / head.bars / speed;
       const beats = clock ? clock.beats : trackOf(head).meter;
@@ -467,7 +384,6 @@
         return matched || p.semitones || leadSped ? stretchedFor(p, matched || leadSped ? bar : null).buf : null;
       }));
       const at = clock ? nextTime('bar') : ctx.currentTime + (o.immediate ? 0.04 : 0.08);
-      // the voices restarted after a tempo move: no more correction from then
       if (liveF !== 1) {
         liveF = 1;
         pdry.gain.setTargetAtTime(1, at, 0.01); pwet.gain.setTargetAtTime(0, at, 0.01);
@@ -476,7 +392,6 @@
       return list.map((p) => play(p, { ...o, at }));
     }
 
-    // A part of a track as pieces the engine plays: { inst: piece }
     function part(trackId, k) {
       const t = byId[trackId];
       const pt = t?.parts?.[k];
@@ -485,7 +400,6 @@
         { inst, file, loop_end: pt.loop_end, offset: pt.offset || 0, bars: pt.bars, free: false, part: k }]));
     }
 
-    // Replace voice `old` by piece `p` on the next bar: a crossfade
     function swap(old, p, o = {}) {
       const v = play(p, o);
       if (old && old.playing) {
@@ -493,6 +407,133 @@
         old.stop(o.fade ?? 0.25, t);
       }
       return v;
+    }
+
+    function songPlan(sec) {
+      const items = (sec.items || []).filter((it) => it && it.p);
+      if (!items.length) return null;
+      const speed = sec.speed || 1, head = items[0].p, ht = trackOf(head);
+      const leadSped = Math.abs(speed - 1) > 0.003;
+      const bar = head.loop_end / head.bars / speed, beats = ht.meter, tempo = ht.tempo * speed;
+      let unit = 0;
+      const plan = items.map((it, i) => {
+        const p = it.p, ratio = 2 ** ((p.semitones || 0) / 12), t = trackOf(p);
+        const lead = i === 0;
+        const matched = !lead && sec.align && !p.free && t.meter === beats;
+        let alpha = ratio, rate = ratio;
+        if (lead && leadSped) alpha = ratio / speed;
+        else if (matched) alpha = (bar * p.bars) / p.loop_end * ratio;
+        else if (!lead && !p.semitones && t.meter === beats && Math.abs(tempo / t.tempo - 1) <= MATCH) rate *= tempo / t.tempo;
+        const real = (p.loop_end * alpha) / rate;
+        if (lead || matched) unit = Math.max(unit, real);
+        return { p, gain: it.gain ?? 1, alpha, rate, real };
+      });
+      return { items: plan, bar, beats, unit: unit || plan[0].real, loops: Math.max(1, sec.loops || 1), fx: sec.fx || {} };
+    }
+    function bufferAt(p, alpha) {
+      if (Math.abs(alpha - 1) < 0.003) return load(p);
+      const key = `${p.file}|${alpha.toFixed(4)}`;
+      if (!stretched.has(key)) {
+        stretched.set(key, load(p).then((b) => stretch(ctx, b, alpha)));
+        if (stretched.size > MAX_DECODED) stretched.delete(stretched.keys().next().value);
+      }
+      return stretched.get(key);
+    }
+    const TAIL = 3;
+    async function renderSong(secs, o = {}) {
+      const plans = secs.map(songPlan).filter(Boolean);
+      if (!plans.length) return null;
+      let t = 0;
+      plans.forEach((pl) => { pl.t0 = t; pl.dur = pl.unit * pl.loops; t += pl.dur; });
+      const jobs = plans.flatMap((pl) => pl.items.filter((it) => it.gain > 0));
+      let done = 0;
+      await Promise.all(jobs.map(async (it) => {
+        it.buf = await bufferAt(it.p, it.alpha);
+        done++;
+        if (o.onProgress) o.onProgress(0.5 * done / jobs.length);
+      }));
+      const sr = ctx.sampleRate, total = t + TAIL;
+      const oc = new OfflineAudioContext(2, Math.ceil(total * sr), sr);
+      const m = oc.createGain(); m.gain.value = master.gain.value;
+      const ohp = oc.createBiquadFilter(); ohp.type = 'highpass'; ohp.Q.value = 0.7;
+      const olp = oc.createBiquadFilter(); olp.type = 'lowpass'; olp.Q.value = 0.7;
+      const odly = oc.createDelay(2), ofb = oc.createGain(), odSend = oc.createGain();
+      const overb = oc.createConvolver(), ovSend = oc.createGain(), odry = oc.createGain();
+      overb.buffer = verb.buffer;
+      const olim = oc.createDynamicsCompressor();
+      ['threshold', 'knee', 'ratio', 'attack', 'release'].forEach((k) => { olim[k].value = limiter[k].value; });
+      const out = oc.createGain();
+      m.connect(ohp).connect(olp);
+      olp.connect(odry).connect(olim);
+      olp.connect(odSend).connect(odly).connect(olim);
+      odly.connect(ofb).connect(odly);
+      olp.connect(ovSend).connect(overb).connect(olim);
+      olim.connect(out).connect(oc.destination);
+      plans.forEach((pl, i) => {
+        const f = { reverb: 0, delay: 0, filter: 0, ...pl.fx };
+        const at = (param, v) => (i ? param.setTargetAtTime(v, pl.t0, 0.01) : param.setValueAtTime(v, 0));
+        at(ovSend.gain, f.reverb * 3); at(odry.gain, 1 - f.reverb * 0.3);
+        at(odSend.gain, f.delay * 0.7); at(ofb.gain, 0.2 + f.delay * 0.35);
+        let d = (pl.bar / (pl.beats || 4)) * 0.75;
+        while (d > 1.5) d /= 2;
+        at(odly.delayTime, d);
+        const lo = Math.max(0, -f.filter), hi = Math.max(0, f.filter);
+        at(olp.frequency, lo ? 18000 * Math.pow(250 / 18000, lo) : 22000);
+        at(ohp.frequency, hi ? 40 * Math.pow(2500 / 40, hi) : 10);
+        pl.items.forEach((it) => {
+          if (!(it.gain > 0) || !it.buf) return;
+          const src = oc.createBufferSource(), g = oc.createGain();
+          const off = (it.p.offset || 0) * it.alpha, len = it.p.loop_end * it.alpha;
+          src.buffer = it.buf;
+          src.loop = true; src.loopStart = off; src.loopEnd = Math.min(off + len, it.buf.duration);
+          src.playbackRate.value = it.rate;
+          src.connect(g).connect(m);
+          const end = pl.t0 + pl.dur;
+          g.gain.setValueAtTime(0, pl.t0);
+          g.gain.linearRampToValueAtTime(it.gain, pl.t0 + 0.02);
+          g.gain.setTargetAtTime(0, end, 0.008);
+          src.start(pl.t0, off);
+          src.stop(end + 0.06);
+        });
+      });
+      out.gain.setValueAtTime(1, total - 0.6);
+      out.gain.linearRampToValueAtTime(0, total);
+      if (o.onProgress && oc.suspend) {
+        const step = Math.max(5, total / 20);
+        for (let s = step; s < total - 0.5; s += step) {
+          oc.suspend(s).then(() => { o.onProgress(0.5 + 0.5 * s / total); oc.resume(); });
+        }
+      }
+      const buffer = await oc.startRendering();
+      return { buffer, marks: plans.map((pl) => ({ t0: pl.t0, dur: pl.dur })), length: t };
+    }
+    function playBuffer(buf, offset = 0) {
+      const src = ctx.createBufferSource(), g = ctx.createGain(), an = ctx.createAnalyser();
+      an.fftSize = 1024;
+      src.buffer = buf;
+      src.connect(g).connect(an).connect(ctx.destination);
+      const t0 = ctx.currentTime + 0.03;
+      src.start(t0, offset);
+      const td = new Uint8Array(an.fftSize);
+      const h = {
+        playing: true,
+        position: () => offset + Math.max(0, ctx.currentTime - t0),
+        level() {
+          an.getByteTimeDomainData(td);
+          let s = 0;
+          for (let i = 0; i < td.length; i++) { const x = (td[i] - 128) / 128; s += x * x; }
+          return Math.min(1, Math.sqrt(s / td.length) * 3);
+        },
+        stop(fade = 0.08) {
+          if (!h.playing) return;
+          h.playing = false;
+          g.gain.setTargetAtTime(0, ctx.currentTime, fade / 4);
+          src.stop(ctx.currentTime + fade + 0.05);
+        },
+        onended: null,
+      };
+      src.onended = () => { const was = h.playing; h.playing = false; if (was && h.onended) h.onended(); };
+      return h;
     }
 
     function level() {
@@ -505,7 +546,6 @@
     const spectrumData = new Uint8Array(masterAnalyser.frequencyBinCount);
     const spectrum = () => { masterAnalyser.getByteFrequencyData(spectrumData); return spectrumData; };
 
-    // Beat phase of the clock now: { bar: 0..1, beat: 0..1, n: beat index }
     function phase() {
       if (!clock || ctx.currentTime < clock.t0) return null;
       const t = ctx.currentTime - clock.t0;
@@ -521,11 +561,10 @@
       ctx, tracks, byId, palette: manifest.palette, fx,
       unlock: () => (ctx.state === 'running' ? Promise.resolve() : ctx.resume()),
       load, preload, piece, pieces, instruments, play, playTogether, part, swap, nextTime, phase, level, spectrum,
-      compatible, keyShift, trackOf,
+      compatible, keyShift, trackOf, songPlan, renderSong, playBuffer,
       get clock() { return clock; },
       get tempoMatch() { return tempoMatch; },
       set tempoMatch(x) { tempoMatch = !!x; },
-      // Forget the clock: the next piece (or playTogether's first) leads
       resetClock() { clock = null; leading = null; },
       get voices() { return [...voices]; },
       stopAll(fade = 0.5) { [...voices].forEach((v) => v.stop(fade)); },
@@ -533,10 +572,6 @@
     };
   }
 
-  // A live pitch shifter: input -> two delay lines -> output. setPitch(q):
-  // q times higher (0.1..1.9). Each line's delay ramps over 0.1 s (down to
-  // raise the pitch, up to lower it), the two half a period apart, faded
-  // in and out so that one is always heard
   function pitchShifter(ctx) {
     const sr = ctx.sampleRate, T = 0.1, n = Math.floor(T * sr);
     const buf = (f) => { const b = ctx.createBuffer(1, n, sr); const d = b.getChannelData(0); for (let i = 0; i < n; i++) d[i] = f(i / n); return b; };
@@ -562,7 +597,6 @@
     return {
       input, output,
       setPitch(q) {
-        // the delay changes by T * depth over T seconds: pitch = 1 -/+ depth
         const higher = q >= 1, depth = Math.min(0.9, Math.abs(q - 1)) * T;
         lines.forEach((l) => {
           l.up.gain.setTargetAtTime(higher ? 1 : 0, ctx.currentTime, 0.01);
@@ -581,6 +615,314 @@
 window.PINKASOL_TILE = true;
 const PINKASOL_MANIFEST = {"palette":{"blue":"#174596","paper":"#fdfdfd","orange":"#dc8d4e"},"tracks":[{"id":"01_Rototo","title":"Rototo","key":"Ab minor","meter":4,"tempo":117.45,"bar_seconds":2.009,"parts":[{"start":9.253,"end":17.345,"bars":4,"loop_end":8.092,"offset":0.1,"playing":["drums","bass","piano"],"all":true,"files":{"drums":"01_Rototo/p1-drums-82ef5d.mp3","bass":"01_Rototo/p1-bass-4a932d.mp3","piano":"01_Rototo/p1-piano-5a8667.mp3","synth":"01_Rototo/p1-synth-860a2d.mp3"}},{"start":59.391,"end":75.442,"bars":8,"loop_end":16.051,"offset":0.1,"playing":["drums","bass","piano"],"all":true,"files":{"drums":"01_Rototo/p2-drums-564eab.mp3","bass":"01_Rototo/p2-bass-f79803.mp3","piano":"01_Rototo/p2-piano-e13381.mp3","synth":"01_Rototo/p2-synth-50d08d.mp3"}},{"start":137.009,"end":152.625,"bars":8,"loop_end":15.616,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"01_Rototo/p3-drums-034603.mp3","bass":"01_Rototo/p3-bass-0a07b2.mp3","piano":"01_Rototo/p3-piano-3fe76c.mp3","synth":"01_Rototo/p3-synth-b4b08c.mp3"}},{"start":170.58,"end":180.582,"bars":5,"loop_end":10.002,"offset":0.1,"playing":["piano","synth"],"all":false,"files":{"drums":"01_Rototo/p4-drums-850770.mp3","bass":"01_Rototo/p4-bass-a55188.mp3","piano":"01_Rototo/p4-piano-3b9e3a.mp3","synth":"01_Rototo/p4-synth-720d22.mp3"}}]},{"id":"02_Arroyoyo","title":"Arroyoyo","key":"F minor","meter":4,"tempo":136.0,"bar_seconds":1.765,"parts":[{"start":28.561,"end":35.439,"bars":4,"loop_end":6.878,"offset":0.1,"playing":["drums","bass","piano"],"all":true,"files":{"drums":"02_Arroyoyo/p1-drums-e454e8.mp3","bass":"02_Arroyoyo/p1-bass-1df11f.mp3","piano":"02_Arroyoyo/p1-piano-682904.mp3","synth":"02_Arroyoyo/p1-synth-7ae979.mp3"}},{"start":42.603,"end":49.424,"bars":4,"loop_end":6.821,"offset":0.1,"playing":["drums","bass","piano"],"all":true,"files":{"drums":"02_Arroyoyo/p2-drums-4ea926.mp3","bass":"02_Arroyoyo/p2-bass-b27417.mp3","piano":"02_Arroyoyo/p2-piano-8ae0e7.mp3","synth":"02_Arroyoyo/p2-synth-528785.mp3"}},{"start":102.725,"end":117.447,"bars":8,"loop_end":14.722,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"02_Arroyoyo/p3-drums-392886.mp3","bass":"02_Arroyoyo/p3-bass-0a7e13.mp3","piano":"02_Arroyoyo/p3-piano-5acc2f.mp3","synth":"02_Arroyoyo/p3-synth-a1a2e2.mp3"}},{"start":156.758,"end":165.523,"bars":5,"loop_end":8.765,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"02_Arroyoyo/p4-drums-0feeb2.mp3","bass":"02_Arroyoyo/p4-bass-e5edd1.mp3","piano":"02_Arroyoyo/p4-piano-34702d.mp3","synth":"02_Arroyoyo/p4-synth-efa523.mp3"}}]},{"id":"03_Clarita","title":"Clarita","key":"G major","meter":4,"tempo":123.05,"bar_seconds":1.997,"parts":[{"start":1.039,"end":9.004,"bars":4,"loop_end":7.965,"offset":0.1,"playing":["piano"],"all":false,"files":{"drums":"03_Clarita/p1-drums-f98d55.mp3","piano":"03_Clarita/p1-piano-582627.mp3","synth":"03_Clarita/p1-synth-fb6b15.mp3"}},{"start":50.022,"end":61.039,"bars":5.5,"loop_end":11.017,"offset":0.1,"playing":["piano"],"all":false,"files":{"drums":"03_Clarita/p2-drums-ed274f.mp3","piano":"03_Clarita/p2-piano-5c5da5.mp3","synth":"03_Clarita/p2-synth-91ecc4.mp3"}},{"start":111.026,"end":119.066,"bars":4,"loop_end":8.04,"offset":0.1,"playing":["drums"],"all":false,"files":{"drums":"03_Clarita/p3-drums-b14946.mp3","piano":"03_Clarita/p3-piano-589bd3.mp3","synth":"03_Clarita/p3-synth-3600f4.mp3"}},{"start":160.491,"end":168.519,"bars":4,"loop_end":8.028,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"03_Clarita/p4-drums-2750d3.mp3","piano":"03_Clarita/p4-piano-b10aa5.mp3","synth":"03_Clarita/p4-synth-ffa631.mp3"}},{"start":214.291,"end":222.279,"bars":4,"loop_end":7.988,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"03_Clarita/p5-drums-d7b1fb.mp3","piano":"03_Clarita/p5-piano-904b36.mp3","synth":"03_Clarita/p5-synth-de800c.mp3"}}]},{"id":"04_Noisette","title":"Noisette","key":"F minor","meter":4,"tempo":95.7,"bar_seconds":2.461,"parts":[{"start":20.544,"end":30.412,"bars":4,"loop_end":9.868,"offset":0.1,"playing":["drums","bass","piano"],"all":true,"files":{"drums":"04_Noisette/p1-drums-180bd4.mp3","bass":"04_Noisette/p1-bass-478928.mp3","piano":"04_Noisette/p1-piano-d45098.mp3","synth":"04_Noisette/p1-synth-2a6f40.mp3"}},{"start":40.171,"end":45.064,"bars":2,"loop_end":4.893,"offset":0.1,"playing":["drums","bass","piano"],"all":true,"files":{"drums":"04_Noisette/p2-drums-bca571.mp3","bass":"04_Noisette/p2-bass-d170ca.mp3","piano":"04_Noisette/p2-piano-bf9f2c.mp3","synth":"04_Noisette/p2-synth-e88afa.mp3"}},{"start":79.325,"end":98.923,"bars":8,"loop_end":19.598,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"04_Noisette/p3-drums-fb1a1b.mp3","bass":"04_Noisette/p3-bass-08bc51.mp3","piano":"04_Noisette/p3-piano-8da610.mp3","synth":"04_Noisette/p3-synth-8aca33.mp3"}},{"start":128.546,"end":148.497,"bars":8,"loop_end":19.951,"offset":0.1,"playing":["piano","synth"],"all":false,"files":{"drums":"04_Noisette/p4-drums-94bd92.mp3","bass":"04_Noisette/p4-bass-2166b3.mp3","piano":"04_Noisette/p4-piano-2922fc.mp3","synth":"04_Noisette/p4-synth-d3cb1d.mp3"}},{"start":190.2,"end":210.123,"bars":8,"loop_end":19.923,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"04_Noisette/p5-drums-c00072.mp3","bass":"04_Noisette/p5-bass-a61268.mp3","piano":"04_Noisette/p5-piano-53e4b5.mp3","synth":"04_Noisette/p5-synth-871559.mp3"}}]},{"id":"05_Malavista","title":"Malavista","key":"F minor","meter":13,"tempo":234.91,"bar_seconds":3.413,"parts":[{"start":6.827,"end":13.653,"bars":2,"loop_end":6.826,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"05_Malavista/p1-drums-cdfdca.mp3","bass":"05_Malavista/p1-bass-d88ab5.mp3","piano":"05_Malavista/p1-piano-9fcf41.mp3","synth":"05_Malavista/p1-synth-7f6de8.mp3"}},{"start":75.227,"end":88.909,"bars":4,"loop_end":13.682,"offset":0.1,"playing":["bass","piano"],"all":false,"files":{"drums":"05_Malavista/p2-drums-ce3f1a.mp3","bass":"05_Malavista/p2-bass-6dc310.mp3","piano":"05_Malavista/p2-piano-0ee74b.mp3","synth":"05_Malavista/p2-synth-035dfe.mp3"}},{"start":123.164,"end":136.829,"bars":4,"loop_end":13.665,"offset":0.1,"playing":["drums","bass","piano","synth"],"all":true,"files":{"drums":"05_Malavista/p3-drums-b5b3fa.mp3","bass":"05_Malavista/p3-bass-e00fe4.mp3","piano":"05_Malavista/p3-piano-de6d26.mp3","synth":"05_Malavista/p3-synth-bd4c8b.mp3"}}]},{"id":"06_Exit_B","title":"Exit B","key":"C minor","meter":4,"tempo":127.0,"bar_seconds":1.881,"parts":[{"start":24.3,"end":39.532,"bars":8,"loop_end":15.232,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"06_Exit_B/p1-drums-c8ec65.mp3","piano":"06_Exit_B/p1-piano-cdd03a.mp3","synth":"06_Exit_B/p1-synth-ca3e0d.mp3"}},{"start":85.037,"end":100.003,"bars":8,"loop_end":14.966,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"06_Exit_B/p2-drums-53e058.mp3","piano":"06_Exit_B/p2-piano-221726.mp3","synth":"06_Exit_B/p2-synth-380970.mp3"}},{"start":129.649,"end":144.446,"bars":8,"loop_end":14.797,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"06_Exit_B/p3-drums-b1f544.mp3","piano":"06_Exit_B/p3-piano-8e6c6d.mp3","synth":"06_Exit_B/p3-synth-80d63a.mp3"}},{"start":171.961,"end":186.236,"bars":7.5,"loop_end":14.275,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"06_Exit_B/p4-drums-1b97d3.mp3","piano":"06_Exit_B/p4-piano-172c38.mp3","synth":"06_Exit_B/p4-synth-33d112.mp3"}}]},{"id":"07_Asperges","title":"Asperges","key":"D major","meter":4,"tempo":117.45,"bar_seconds":1.997,"parts":[{"start":8.052,"end":16.045,"bars":4,"loop_end":7.993,"offset":0.1,"playing":["bass","piano"],"all":false,"files":{"drums":"07_Asperges/p1-drums-bca254.mp3","bass":"07_Asperges/p1-bass-77228f.mp3","piano":"07_Asperges/p1-piano-b5cd06.mp3","synth":"07_Asperges/p1-synth-f03c88.mp3"}},{"start":73.009,"end":81.02,"bars":4,"loop_end":8.011,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"07_Asperges/p2-drums-d4bc94.mp3","bass":"07_Asperges/p2-bass-4bfc7c.mp3","piano":"07_Asperges/p2-piano-b63055.mp3","synth":"07_Asperges/p2-synth-deb377.mp3"}},{"start":161.054,"end":173.058,"bars":6,"loop_end":12.004,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"07_Asperges/p3-drums-7bcb50.mp3","bass":"07_Asperges/p3-bass-e47f80.mp3","piano":"07_Asperges/p3-piano-6e95db.mp3","synth":"07_Asperges/p3-synth-ff3238.mp3"}},{"start":217.049,"end":225.03,"bars":4,"loop_end":7.981,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"07_Asperges/p4-drums-35d05e.mp3","bass":"07_Asperges/p4-bass-6affc7.mp3","piano":"07_Asperges/p4-piano-86bc70.mp3","synth":"07_Asperges/p4-synth-1b44da.mp3"}},{"start":257.138,"end":273.293,"bars":8,"loop_end":16.155,"offset":0.1,"playing":["bass","piano"],"all":false,"files":{"drums":"07_Asperges/p5-drums-003e46.mp3","bass":"07_Asperges/p5-bass-ce2d1e.mp3","piano":"07_Asperges/p5-piano-0def3d.mp3","synth":"07_Asperges/p5-synth-883017.mp3"}}]},{"id":"08_Pinkasol","title":"Pinkasol","key":"G minor","meter":4,"tempo":123.05,"bar_seconds":1.974,"parts":[{"start":24.967,"end":33.048,"bars":4,"loop_end":8.081,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"08_Pinkasol/p1-drums-900d2a.mp3","bass":"08_Pinkasol/p1-bass-4a0355.mp3","piano":"08_Pinkasol/p1-piano-f7cbde.mp3","synth":"08_Pinkasol/p1-synth-d96cc9.mp3"}},{"start":57.011,"end":72.998,"bars":8,"loop_end":15.987,"offset":0.1,"playing":["drums","bass","piano"],"all":true,"files":{"drums":"08_Pinkasol/p2-drums-819425.mp3","bass":"08_Pinkasol/p2-bass-9da36f.mp3","piano":"08_Pinkasol/p2-piano-40f4b7.mp3","synth":"08_Pinkasol/p2-synth-e7736c.mp3"}},{"start":192.731,"end":207.488,"bars":8,"loop_end":14.757,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"08_Pinkasol/p3-drums-7e60d5.mp3","bass":"08_Pinkasol/p3-bass-4bb912.mp3","piano":"08_Pinkasol/p3-piano-cd0ec7.mp3","synth":"08_Pinkasol/p3-synth-290449.mp3"}}]},{"id":"09_Cosmos","title":"Cosmos","key":"Bb minor","meter":4,"tempo":99.38,"bar_seconds":2.438,"parts":[{"start":20.741,"end":25.6,"bars":2,"loop_end":4.859,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"09_Cosmos/p1-drums-652f6c.mp3","piano":"09_Cosmos/p1-piano-2c0f81.mp3","synth":"09_Cosmos/p1-synth-47791e.mp3"}},{"start":147.981,"end":158.656,"bars":4.25,"loop_end":10.675,"offset":0.1,"playing":["piano","synth"],"all":false,"files":{"drums":"09_Cosmos/p2-drums-cb2f6d.mp3","piano":"09_Cosmos/p2-piano-95b759.mp3","synth":"09_Cosmos/p2-synth-191290.mp3"}},{"start":183.409,"end":202.077,"bars":7.75,"loop_end":18.668,"offset":0.1,"playing":["piano","synth"],"all":false,"files":{"drums":"09_Cosmos/p3-drums-dfd6c8.mp3","piano":"09_Cosmos/p3-piano-d52f8f.mp3","synth":"09_Cosmos/p3-synth-e6c1a3.mp3"}},{"start":202.077,"end":221.687,"bars":8,"loop_end":19.61,"offset":0.1,"playing":["piano","synth"],"all":true,"files":{"drums":"09_Cosmos/p4-drums-e151bf.mp3","piano":"09_Cosmos/p4-piano-10d32e.mp3","synth":"09_Cosmos/p4-synth-6ae3be.mp3"}}]},{"id":"10_El_Tigre","title":"El Tigre","key":"G major","meter":4,"tempo":136.0,"bar_seconds":1.788,"parts":[{"start":34.795,"end":39.863,"bars":2.75,"loop_end":5.068,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"10_El_Tigre/p1-drums-5bdb77.mp3","piano":"10_El_Tigre/p1-piano-aeeada.mp3","synth":"10_El_Tigre/p1-synth-d6bd7d.mp3"}},{"start":90.616,"end":105.094,"bars":8,"loop_end":14.478,"offset":0.1,"playing":["drums","piano"],"all":false,"files":{"drums":"10_El_Tigre/p2-drums-feabe1.mp3","piano":"10_El_Tigre/p2-piano-a96ef3.mp3","synth":"10_El_Tigre/p2-synth-02221b.mp3"}},{"start":209.252,"end":216.642,"bars":4,"loop_end":7.39,"offset":0.1,"playing":["drums","piano","synth"],"all":true,"files":{"drums":"10_El_Tigre/p3-drums-00381e.mp3","piano":"10_El_Tigre/p3-piano-e0216c.mp3","synth":"10_El_Tigre/p3-synth-08b7dc.mp3"}}]}],"urls":{"01_Rototo/p1-drums-82ef5d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p1_drums_82ef5d_f99d1ead03.mp3","01_Rototo/p1-bass-4a932d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p1_bass_4a932d_8bd31a0378.mp3","01_Rototo/p1-piano-5a8667.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p1_piano_5a8667_ce0184b218.mp3","01_Rototo/p1-synth-860a2d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p1_synth_860a2d_5845b42289.mp3","01_Rototo/p2-drums-564eab.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p2_drums_564eab_d2f86d655a.mp3","01_Rototo/p2-bass-f79803.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p2_bass_f79803_498ccd34b9.mp3","01_Rototo/p2-piano-e13381.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p2_piano_e13381_e17bee9d88.mp3","01_Rototo/p2-synth-50d08d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p2_synth_50d08d_979bb84ba8.mp3","01_Rototo/p3-drums-034603.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p3_drums_034603_dee8daff33.mp3","01_Rototo/p3-bass-0a07b2.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p3_bass_0a07b2_335982bd17.mp3","01_Rototo/p3-piano-3fe76c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p3_piano_3fe76c_9d1ee353ec.mp3","01_Rototo/p3-synth-b4b08c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p3_synth_b4b08c_c50ab5d985.mp3","01_Rototo/p4-drums-850770.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p4_drums_850770_865e9e51d0.mp3","01_Rototo/p4-bass-a55188.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p4_bass_a55188_d7864bf6b4.mp3","01_Rototo/p4-piano-3b9e3a.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p4_piano_3b9e3a_46dbcf2374.mp3","01_Rototo/p4-synth-720d22.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_01_Rototo_p4_synth_720d22_083394527a.mp3","02_Arroyoyo/p1-drums-e454e8.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p1_drums_e454e8_d08319ba5a.mp3","02_Arroyoyo/p1-bass-1df11f.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p1_bass_1df11f_78bd79b34e.mp3","02_Arroyoyo/p1-piano-682904.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p1_piano_682904_d53a513694.mp3","02_Arroyoyo/p1-synth-7ae979.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p1_synth_7ae979_2623d5908c.mp3","02_Arroyoyo/p2-drums-4ea926.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p2_drums_4ea926_d8fd88105d.mp3","02_Arroyoyo/p2-bass-b27417.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p2_bass_b27417_b219228331.mp3","02_Arroyoyo/p2-piano-8ae0e7.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p2_piano_8ae0e7_15c4d5db9b.mp3","02_Arroyoyo/p2-synth-528785.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p2_synth_528785_97d14c92f2.mp3","02_Arroyoyo/p3-drums-392886.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p3_drums_392886_e24ae36cd7.mp3","02_Arroyoyo/p3-bass-0a7e13.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p3_bass_0a7e13_649d8781fa.mp3","02_Arroyoyo/p3-piano-5acc2f.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p3_piano_5acc2f_ab538d53b7.mp3","02_Arroyoyo/p3-synth-a1a2e2.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p3_synth_a1a2e2_0725adc8e1.mp3","02_Arroyoyo/p4-drums-0feeb2.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p4_drums_0feeb2_1392694a28.mp3","02_Arroyoyo/p4-bass-e5edd1.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p4_bass_e5edd1_96bb1f46f9.mp3","02_Arroyoyo/p4-piano-34702d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p4_piano_34702d_b671cbde79.mp3","02_Arroyoyo/p4-synth-efa523.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_02_Arroyoyo_p4_synth_efa523_bad130e63c.mp3","03_Clarita/p1-drums-f98d55.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p1_drums_f98d55_74b545ad55.mp3","03_Clarita/p1-piano-582627.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p1_piano_582627_62e265d691.mp3","03_Clarita/p1-synth-fb6b15.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p1_synth_fb6b15_3d09b5bb57.mp3","03_Clarita/p2-drums-ed274f.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p2_drums_ed274f_11c33d3c18.mp3","03_Clarita/p2-piano-5c5da5.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p2_piano_5c5da5_4125f96b96.mp3","03_Clarita/p2-synth-91ecc4.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p2_synth_91ecc4_a9a549d08d.mp3","03_Clarita/p3-drums-b14946.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p3_drums_b14946_8a922a6659.mp3","03_Clarita/p3-piano-589bd3.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p3_piano_589bd3_990494f2e7.mp3","03_Clarita/p3-synth-3600f4.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p3_synth_3600f4_0bd03a817f.mp3","03_Clarita/p4-drums-2750d3.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p4_drums_2750d3_5fda129e53.mp3","03_Clarita/p4-piano-b10aa5.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p4_piano_b10aa5_df09982fd3.mp3","03_Clarita/p4-synth-ffa631.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p4_synth_ffa631_6a533f6982.mp3","03_Clarita/p5-drums-d7b1fb.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p5_drums_d7b1fb_37934845bd.mp3","03_Clarita/p5-piano-904b36.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p5_piano_904b36_6d4faf4db0.mp3","03_Clarita/p5-synth-de800c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_03_Clarita_p5_synth_de800c_756d193ceb.mp3","04_Noisette/p1-drums-180bd4.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p1_drums_180bd4_5f38f6740c.mp3","04_Noisette/p1-bass-478928.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p1_bass_478928_4cebc6fc02.mp3","04_Noisette/p1-piano-d45098.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p1_piano_d45098_f4e36967b8.mp3","04_Noisette/p1-synth-2a6f40.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p1_synth_2a6f40_7c392605b9.mp3","04_Noisette/p2-drums-bca571.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p2_drums_bca571_91594d0c4a.mp3","04_Noisette/p2-bass-d170ca.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p2_bass_d170ca_fc58506830.mp3","04_Noisette/p2-piano-bf9f2c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p2_piano_bf9f2c_d7095924b2.mp3","04_Noisette/p2-synth-e88afa.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p2_synth_e88afa_9ed10d18af.mp3","04_Noisette/p3-drums-fb1a1b.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p3_drums_fb1a1b_6ee39937ff.mp3","04_Noisette/p3-bass-08bc51.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p3_bass_08bc51_dc26e652dd.mp3","04_Noisette/p3-piano-8da610.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p3_piano_8da610_7650baab60.mp3","04_Noisette/p3-synth-8aca33.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p3_synth_8aca33_2a698a69f3.mp3","04_Noisette/p4-drums-94bd92.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p4_drums_94bd92_59297f0c76.mp3","04_Noisette/p4-bass-2166b3.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p4_bass_2166b3_ab22eb6126.mp3","04_Noisette/p4-piano-2922fc.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p4_piano_2922fc_9ef9f494b7.mp3","04_Noisette/p4-synth-d3cb1d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p4_synth_d3cb1d_6603c86752.mp3","04_Noisette/p5-drums-c00072.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p5_drums_c00072_f74669a9f4.mp3","04_Noisette/p5-bass-a61268.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p5_bass_a61268_2f8f9e17e2.mp3","04_Noisette/p5-piano-53e4b5.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p5_piano_53e4b5_eb7a19d9c0.mp3","04_Noisette/p5-synth-871559.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_04_Noisette_p5_synth_871559_cd43c2880d.mp3","05_Malavista/p1-drums-cdfdca.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p1_drums_cdfdca_d42098cfbe.mp3","05_Malavista/p1-bass-d88ab5.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p1_bass_d88ab5_141302fbfb.mp3","05_Malavista/p1-piano-9fcf41.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p1_piano_9fcf41_d017aaf95c.mp3","05_Malavista/p1-synth-7f6de8.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p1_synth_7f6de8_087f79e190.mp3","05_Malavista/p2-drums-ce3f1a.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p2_drums_ce3f1a_2880b22248.mp3","05_Malavista/p2-bass-6dc310.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p2_bass_6dc310_9494df404b.mp3","05_Malavista/p2-piano-0ee74b.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p2_piano_0ee74b_d28af6ba33.mp3","05_Malavista/p2-synth-035dfe.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p2_synth_035dfe_2b060776bc.mp3","05_Malavista/p3-drums-b5b3fa.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p3_drums_b5b3fa_713762c6fc.mp3","05_Malavista/p3-bass-e00fe4.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p3_bass_e00fe4_179982ebd4.mp3","05_Malavista/p3-piano-de6d26.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p3_piano_de6d26_c98127300c.mp3","05_Malavista/p3-synth-bd4c8b.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_05_Malavista_p3_synth_bd4c8b_940d46f914.mp3","06_Exit_B/p1-drums-c8ec65.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p1_drums_c8ec65_e044415860.mp3","06_Exit_B/p1-piano-cdd03a.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p1_piano_cdd03a_e8197facb2.mp3","06_Exit_B/p1-synth-ca3e0d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p1_synth_ca3e0d_10e4380c25.mp3","06_Exit_B/p2-drums-53e058.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p2_drums_53e058_b6f16a6f80.mp3","06_Exit_B/p2-piano-221726.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p2_piano_221726_88d972a071.mp3","06_Exit_B/p2-synth-380970.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p2_synth_380970_49e15e15bc.mp3","06_Exit_B/p3-drums-b1f544.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p3_drums_b1f544_140a625317.mp3","06_Exit_B/p3-piano-8e6c6d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p3_piano_8e6c6d_4464242a2e.mp3","06_Exit_B/p3-synth-80d63a.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p3_synth_80d63a_c643861a23.mp3","06_Exit_B/p4-drums-1b97d3.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p4_drums_1b97d3_b0b2a8d320.mp3","06_Exit_B/p4-piano-172c38.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p4_piano_172c38_210e0037f4.mp3","06_Exit_B/p4-synth-33d112.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_06_Exit_B_p4_synth_33d112_b72082c945.mp3","07_Asperges/p1-drums-bca254.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p1_drums_bca254_d6087ceb29.mp3","07_Asperges/p1-bass-77228f.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p1_bass_77228f_6c4d2e2640.mp3","07_Asperges/p1-piano-b5cd06.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p1_piano_b5cd06_f7bca1c014.mp3","07_Asperges/p1-synth-f03c88.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p1_synth_f03c88_b969746a66.mp3","07_Asperges/p2-drums-d4bc94.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p2_drums_d4bc94_d6cd6e1151.mp3","07_Asperges/p2-bass-4bfc7c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p2_bass_4bfc7c_5ccfab42b2.mp3","07_Asperges/p2-piano-b63055.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p2_piano_b63055_0829bb44cf.mp3","07_Asperges/p2-synth-deb377.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p2_synth_deb377_a6970e3175.mp3","07_Asperges/p3-drums-7bcb50.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p3_drums_7bcb50_d8460526b4.mp3","07_Asperges/p3-bass-e47f80.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p3_bass_e47f80_147fca9445.mp3","07_Asperges/p3-piano-6e95db.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p3_piano_6e95db_dc32622926.mp3","07_Asperges/p3-synth-ff3238.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p3_synth_ff3238_342ee840a4.mp3","07_Asperges/p4-drums-35d05e.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p4_drums_35d05e_9aa33ad6c0.mp3","07_Asperges/p4-bass-6affc7.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p4_bass_6affc7_92b1383d63.mp3","07_Asperges/p4-piano-86bc70.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p4_piano_86bc70_093d6f6426.mp3","07_Asperges/p4-synth-1b44da.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p4_synth_1b44da_5f2cf0e93f.mp3","07_Asperges/p5-drums-003e46.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p5_drums_003e46_933289316d.mp3","07_Asperges/p5-bass-ce2d1e.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p5_bass_ce2d1e_dda71c5106.mp3","07_Asperges/p5-piano-0def3d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p5_piano_0def3d_78f7c2d8cd.mp3","07_Asperges/p5-synth-883017.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_07_Asperges_p5_synth_883017_5c9a7205b4.mp3","08_Pinkasol/p1-drums-900d2a.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p1_drums_900d2a_bd69942ec9.mp3","08_Pinkasol/p1-bass-4a0355.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p1_bass_4a0355_ddc1a3610a.mp3","08_Pinkasol/p1-piano-f7cbde.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p1_piano_f7cbde_2566186b63.mp3","08_Pinkasol/p1-synth-d96cc9.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p1_synth_d96cc9_93fa4bc28a.mp3","08_Pinkasol/p2-drums-819425.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p2_drums_819425_c1421bbc0e.mp3","08_Pinkasol/p2-bass-9da36f.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p2_bass_9da36f_300d408c13.mp3","08_Pinkasol/p2-piano-40f4b7.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p2_piano_40f4b7_230a8c9d3e.mp3","08_Pinkasol/p2-synth-e7736c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p2_synth_e7736c_8bd68bed3c.mp3","08_Pinkasol/p3-drums-7e60d5.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p3_drums_7e60d5_bc461d849e.mp3","08_Pinkasol/p3-bass-4bb912.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p3_bass_4bb912_f6c69aed83.mp3","08_Pinkasol/p3-piano-cd0ec7.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p3_piano_cd0ec7_def47a0472.mp3","08_Pinkasol/p3-synth-290449.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_08_Pinkasol_p3_synth_290449_f5c63bcd1e.mp3","09_Cosmos/p1-drums-652f6c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p1_drums_652f6c_ff5b8ce170.mp3","09_Cosmos/p1-piano-2c0f81.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p1_piano_2c0f81_8d26b6d268.mp3","09_Cosmos/p1-synth-47791e.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p1_synth_47791e_92d034546e.mp3","09_Cosmos/p2-drums-cb2f6d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p2_drums_cb2f6d_1e259164de.mp3","09_Cosmos/p2-piano-95b759.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p2_piano_95b759_5b0060877a.mp3","09_Cosmos/p2-synth-191290.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p2_synth_191290_369c2e31d9.mp3","09_Cosmos/p3-drums-dfd6c8.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p3_drums_dfd6c8_7793fa2f9e.mp3","09_Cosmos/p3-piano-d52f8f.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p3_piano_d52f8f_e47dd72cc0.mp3","09_Cosmos/p3-synth-e6c1a3.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p3_synth_e6c1a3_440ceb8da2.mp3","09_Cosmos/p4-drums-e151bf.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p4_drums_e151bf_8e05b9878b.mp3","09_Cosmos/p4-piano-10d32e.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p4_piano_10d32e_ce7ea27f52.mp3","09_Cosmos/p4-synth-6ae3be.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_09_Cosmos_p4_synth_6ae3be_260b77e1ba.mp3","10_El_Tigre/p1-drums-5bdb77.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p1_drums_5bdb77_a97e008106.mp3","10_El_Tigre/p1-piano-aeeada.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p1_piano_aeeada_1bef712f37.mp3","10_El_Tigre/p1-synth-d6bd7d.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p1_synth_d6bd7d_4c3fd0af35.mp3","10_El_Tigre/p2-drums-feabe1.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p2_drums_feabe1_03fe21f059.mp3","10_El_Tigre/p2-piano-a96ef3.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p2_piano_a96ef3_4d64608139.mp3","10_El_Tigre/p2-synth-02221b.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p2_synth_02221b_448ab75b5d.mp3","10_El_Tigre/p3-drums-00381e.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p3_drums_00381e_10b010ec0d.mp3","10_El_Tigre/p3-piano-e0216c.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p3_piano_e0216c_458369609c.mp3","10_El_Tigre/p3-synth-08b7dc.mp3":"https://media.tilefolio.com/i1/pinkasol_tile_10_El_Tigre_p3_synth_08b7dc_3aa54d5ce2.mp3"}};
 </script>
+<script>
+/* mp3-encoder.js: compact MPEG-1 Layer III CBR encoder (shine-style, no
+ * psychoacoustic model). Polyphase filterbank, long-block MDCT, alias
+ * reduction, global-gain rate loop, Huffman coding, bit reservoir.
+ * Mp3Encoder.encode([Float32Array L, R?], sampleRate, kbps, {onProgress})
+ *   -> Promise<Uint8Array>. Sample rates 32000/44100/48000, 32..320 kbps. */
+(function (g) {
+  'use strict';
+  var HL="acbcacfcceeefbbfcbeeefacfgccfgffghgfghccegcbdeddeffefgacfhhicdfgghfeghhigghiiigghiijhhijjjbcfhhicbdhhhfdfhhihhhiijhghijjihiikkccefhiccdefhddefghfefgghgfgghihghhiiacfhiiijcdfghihhffghijiigghijjijhhijjjjjiijjkkjkhhijjjkkihijjkkkbceghihiccdfhhgheefghihhgfgihjhihhhiijijhhijjkjkhgghijjjhghijjjjdceghiiiccdegghhedefghghfeffghhhgfgghhhihghhhihihgghhiijihhiiiijadfghiijijkkllmmcdfghhiiiijjklllffghiijjijjkklmmgghiijjjjkkkklmmhgiijjkkjkkllmmnihijjjkkkklkmmnniijjkkkkklllmmnnjijkkkllllmmmnppihijjkkllllmmnoojijjkkkmlmmnnnpojjjkkllmlmnmnopqkjjkllllmmmnooopkkkllmlmnnoooppplklmmmnnnnnopoppmllmmmonnqoooqppllmnnnonooppsrspcdegghiiijjkkklmdcefgghhhiijjjkkeeefgghhhiijjkkkfffgghhiiijjjkkkgfgghhiiiijjjkkkhgghhhiiiijjkkklighhhiiiijjjkkllihhiiiijjjjjkkklihhiiiijjjjkklllihiiiijjjkkkkllljiiijjjjjkkkklmljiiijjjjkkkklllmkjijjjkkkkkkllmmkjjjjkkkklllllmmlkkkkkkkllllmmlmlkkkkkklllllmmmmadfhiijjkkklllmicdfghiiijjjklklhffghiijjkjkkkllihghiijjjkklllmmjihiijjkkklllmmmiihiijkklkllmmmnjjiijkkkkllllmmnjjijjkkkllmmmmoojjjjkkkllmmmmnnnjkjjkkllmmmmnmnmkkkjkllllmnnnoonjlkkkllmnnnnnnmnklllllmmmmonnnnpknlllmmnnnpoooqokmmklnnmnnopoqonkihhiijjjkkkkkkkhddfghiijjkkkkkliddefghhiiijjjjjhfefgghhiiiijjjkggfgghhhiiiijjjjghgghhhhiiijjjjkgighhhhiiiijjjjjgihhhhiiiijjjjjkgjhhhiiiijjjjjkkhjiiiiiiiijjjjkkhjiiiiiijjjjjkkkhkiiiijjjjjjkkkkhkjiiijjjjjjkkkkhkjjjjjjjjjkkkkkhkjjjjjjjkkkkkkkhljjjjjjkkkkkkkkhhgggggggggghhhhdaddedfefdeefefff",HC="lFAshGIDgShGIChgrIgQcUOAhgQIB2UDoxKhAQxhAKKExAFMxxQUDLINEQgCDBYkDwWAg4YJBwDAEGBAKAYBABwYSDALUhAJAxzFDgcBiYiHg0FAIGhQgFgKAIMBAIAQAgA9ScHgfRSjA7sggQCnmJFBQEWOJDAgBDggMBAYAUULiMPAwEWZAwSCoYDlkjxUQBQEwMOGiwiC4FwkA4oJiELwbBYCQDD4WCkGgKgUAUAYcGgoCwQAYAoAQSEAcCAEAIAIAHFGCIQioPrQogERYUs5pIeD4oCmSyY7GwSDAKRkI+Og8CAHAUcGhACYIgPAgBwcMEhoOAkBABCwgMBgGAMAgAnQQlInEwa9ZJcgNBcXWcVHhQOio8wkOBwKgNLExIQCQKUER8dEQaCAIbGCw8KA4EAENhgQDAMAwCAFTipEMxcI4qDQIgNAQwLAFYBNoYTHxoWCEPhgIAYA+BGAsAceaXJB2MRNEEOhQDwKANgQgKgCBYoSj0cCeJIgBWEwHAJQNAPgGQBxGQHg5GESw5BbDYJINwKQMAGoBcAYHQ2MhgEwRguhUCaDoE8DoEoBiAUgCIvFonCUHMLwWgnhFBTBHAyAdgJgCQAPEgRBwF8LgVQWwWgVgSQJoEEBmAWABWAFQrFA8FgbhOCQCuCcB6BcA2ASgDwAUACAahkKQlBYDsGwFEEICYA5ANgCUASACcAFhGEIPg5BUCkCQBQAvAdAG4BUAWADQATAAWBqDILgmBGA8AzAkAbgGgEQAuAGwAcACQAHBECADgE4GIEsB4BoAYAFAA0ADgASABEACQAFAtAqBEBAAcAMgDEAtAHwBMAMAB4AFAAcABgADAYALgKAJwEgCMAagCoAgABcAGgAoADAABAAQAAgEADwCIA2AMgCgAdACwAiADAAQAAgAACAACAAAAAH5JqvTD4bCyPY2B3DWFEHoB/tg2uSHpmVEYaCmIIUg7BJOL2FKI7MCggDITg+CgDgELrjKtOfm5dJg7F0SA2CWDIDrRZUoQzkvk8kDkWRFDEIQLgNpqVGhHRoWyUPhgJ4fhaB8CgCY+oDw4Mi4TiCNxXEcMwkgzBGAeNpqYl4sEshD0LYkhwFQQAWAVAZLRWUk0kj8cC4JohBeEMGAGoEgChHIiGPB0MRYEwQw1BHBsCYCcBcA8bRqMxeLQpB0HIYBIByCkC4DYD4AkVhUKBKIwgBoFYRgbgqAyA6AkAWALDsIgeDcMguCUEEGIJwMAQAWANAHABwthYE4TBED8GgLQPgaAOAJgHAEACQAYPYPAdA1BeCsEAFgJQGAEQDAB4AoAIACCOCUEQHgOAUAiA0AqAgAUAMAIADAAgAFTiwlD8bhdFYJURQeQcIYYXgItDChGPhqLxTEsRA7hkhrDPCTzS5MQx0M4tChEgP4dQ3BohnBAtKk5FIA5DGK4nhGB+BqBjhgwtoNEskIhBHMZRZikE2IQHsHEGLC/BagSQh4djgZhcitEJEcH6HQGQDCBegb0EBvGw0GQXAshQCFEBD0DkDZDAhbgssChiGAtiwKUTolBBQ+Ay4Y0LoF8BvIN0AgVRUFET4nBHiCB8hqwyIYgL+FrhZIWIA4mhMEkRogxAA9Q1QZYMUGAC3ws4WMFgAWIsQIhh9D3DpDlDbDEhc4XCFoA3UG5A24CB5h4DsHMOMN8MYF1BcwXAFohZAWEDfBtADBlBwBvBtBsBhQwQX0LYDeAbsLDBuAbUGwACBdYaYaQaAXIL2FvBaYWUDY4NzBtoNsBsGDYQBBeQuIZguwtYLSCzBY4WKDYgbGBs4NggbMDZAABgUDgsFAiBYEgNAYAoA4BQBgBA/26hJQZ8Nk1SnVGqJTagVAgsdlZo8E9NhosZR1ZT9KUXKr7UyokA8N1nsJbKonaTodJUZ5caGfXRuMxfLJRU3SVDyEnIiw7+7ODSZC8WBQ0yR1Dg6DwoF+d3JrMpgLRVU9S1GUGGPl7eXVxa7OYa5VtSk0SNEEECmzc29tabLYi7WFTE5SpG0Jl9EWrajQZrJYK6WKpUBL0eQxAReRBT2OxV+vVqrlNUFMUhRNBJey5hanFwt1mr1YUtOkwSJFUJF/LqW4KUYrSrVCkT5NUrR9FEHQCXcuBagZRChJ4nCZpckiOIagqAC8FyLYWcETYliUJMkCNIihSAy+F2LiW0tJZQJAlGEWRJC0IQMvxei6FvLWWgsxZAArKEyI8aLEhwwQHBQMBOqFYUgjjMAcIME",WIN="0,0,0,0,0,0,0,-1,-1,-1,-1,-1,-1,-2,-2,-2,-2,-3,-3,-3,-4,-4,-5,-5,-6,-7,-8,-8,-9,-a,-b,-c,-e,-f,-h,-i,-k,-l,-n,-p,-s,-u,-w,-z,-12,-15,-17,-1a,-1e,-1h,-1k,-1o,-1r,-1u,-1y,-21,-25,-29,-2c,-2f,-2j,-2l,-2o,-2r,-2u,-2w,-2y,-2z,-30,-31,-31,-30,-2z,-2x,-2v,-2r,-2n,-2i,-2c,-26,-1y,-1p,-1f,-14,-r,-e,1,h,y,1h,21,2m,38,3w,4l,5b,63,6v,7p,8k,9f,ab,b8,c6,d5,e3,f2,g1,h0,hz,ix,ju,kr,ln,mi,nb,o2,os,pf,q0,qi,qx,r9,rh,rm,rn,rk,rc,qz,qi,pv,p3,o5,n1,ls,kc,iq,gy,ez,cv,aj,80,5c,2g,-l,-3t,-78,-as,-ei,-ie,-mf,-ql,-uv,-za,-13s,-18e,-1d3,-1ht,-1mm,-1rf,-1w9,-213,-25v,-2am,-2fa,-2jv,-2ob,-2sn,-2ws,-30q,-34h,-37z,-3b7,-3e4,-3gq,-3iy,-3ku,-3mb,-3nc,-3nx,-3o0,-3nl,-3mn,-3l5,-3j2,-3gd,-3d2,-393,-34h,-2z7,-2t7,-2mi,-2f3,-26x,-1y2,-1of,-1e1,-12w,-qz,-ec,-x,d8,s4,17q,1o2,252,2mr,354,3o4,47q,4rx,5cp,5xz,6jr,760,7so,8fp,933,9qs,aep,b2v,br6,cfl,d42,dsk,eh1,f5e,ftn,gho,h5h,hsy,ig3,j2t,jp3,kav,kw2,lgn,m0l,mjt,n2a,njz,o0t,ogr,ovs,p9v,pmy,pz0,qa0,qjx,qsq,r0f,r6y,rcb,rgi,rji,rlb,rlx";
+  var TIDS = [1, 2, 3, 5, 6, 7, 8, 9, 10, 11, 12, 13, 15, 16, 24, 32];
+  var XL = { 1: 2, 2: 3, 3: 3, 5: 4, 6: 4, 7: 6, 8: 6, 9: 6, 10: 8, 11: 8, 12: 8, 13: 16, 15: 16, 16: 16, 24: 16, 32: 1 };
+  var LB16 = [1, 2, 3, 4, 6, 8, 10, 13], LB24 = [4, 5, 6, 7, 8, 9, 11, 13];
+  var HCOD = [], HLEN = [], XLEN = [], LINB = [];
+  (function () {
+    var A = 'ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789+/';
+    var bp = 0, hp = 0;
+    function bits(n) {
+      var v = 0;
+      for (var i = 0; i < n; i++, bp++)
+        v = v * 2 + ((A.indexOf(HC[bp / 6 | 0]) >> (5 - bp % 6)) & 1);
+      return v;
+    }
+    TIDS.forEach(function (t) {
+      var n = t === 32 ? 16 : XL[t] * XL[t], c = new Uint32Array(n), l = new Uint8Array(n);
+      for (var i = 0; i < n; i++) { l[i] = HL.charCodeAt(hp++) - 96; c[i] = bits(l[i]); }
+      HCOD[t] = c; HLEN[t] = l; XLEN[t] = XL[t]; LINB[t] = 0;
+    });
+    for (var i = 0; i < 8; i++) {
+      HCOD[16 + i] = HCOD[16]; HLEN[16 + i] = HLEN[16]; XLEN[16 + i] = 16; LINB[16 + i] = LB16[i];
+      HCOD[24 + i] = HCOD[24]; HLEN[24 + i] = HLEN[24]; XLEN[24 + i] = 16; LINB[24 + i] = LB24[i];
+    }
+  })();
+
+  var C = new Float64Array(512);
+  (function () {
+    var p = WIN.split(',').map(function (s) { return parseInt(s, 36) / 1e6; });
+    for (var i = 0; i < 512; i++) C[i] = p[i <= 256 ? i : 512 - i] * ((i >> 6) & 1 ? -1 : 1);
+  })();
+  var MC = new Float64Array(1024), MD = new Float64Array(648), CS = [], CA = [];
+  (function () {
+    var i, k;
+    for (i = 0; i < 32; i++) for (k = 0; k < 32; k++) MC[i * 32 + k] = Math.cos((2 * i + 1) * k * Math.PI / 64);
+    for (i = 0; i < 18; i++) for (k = 0; k < 36; k++)
+      MD[i * 36 + k] = Math.sin(Math.PI / 36 * (k + 0.5)) / 9 * Math.cos(Math.PI / 72 * (2 * k + 19) * (2 * i + 1));
+    [-0.6, -0.535, -0.33, -0.185, -0.095, -0.041, -0.0142, -0.0037].forEach(function (c) {
+      var s = Math.sqrt(1 + c * c); CS.push(1 / s); CA.push(c / s);
+    });
+  })();
+  var SFB = {
+    44100: [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 52, 62, 74, 90, 110, 134, 162, 196, 238, 288, 342, 418, 576],
+    48000: [0, 4, 8, 12, 16, 20, 24, 30, 36, 42, 50, 60, 72, 88, 106, 128, 156, 190, 230, 276, 330, 384, 576],
+    32000: [0, 4, 8, 12, 16, 20, 24, 30, 36, 44, 54, 66, 82, 102, 126, 156, 194, 240, 296, 364, 448, 550, 576]
+  };
+  var SRI = { 44100: 0, 48000: 1, 32000: 2 };
+  var RATES = [0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320];
+  var SUBDV = '0000000000011111122223233434344545465656576767';
+  var Q = new Float64Array(256); // 2^(-3/16 (gain-210))
+  for (var q = 0; q < 256; q++) Q[q] = Math.pow(2, -0.1875 * (q - 210));
+
+  function Bits(size) { this.b = new Uint8Array(size); this.p = 0; this.a = 0; this.n = 0; }
+  Bits.prototype.put = function (v, n) {
+    if (n > 16) { this.put(Math.floor(v / 65536), n - 16); v &= 65535; n = 16; }
+    this.a = (this.a << n) | v; this.n += n;
+    while (this.n >= 8) { this.n -= 8; this.b[this.p++] = (this.a >>> this.n) & 255; }
+    this.a &= (1 << this.n) - 1;
+  };
+  Bits.prototype.flush = function () { if (this.n) this.put(0, 8 - this.n); };
+
+  function subband(st, pcm, off, sb) {
+    var X = st.x, Y = st.y, Z = st.z, i, j, k, s;
+    for (var t = 0; t < 18; t++) {
+      X.copyWithin(32, 0, 480);
+      for (i = 0; i < 32; i++) X[31 - i] = pcm(off + t * 32 + i);
+      for (k = 0; k < 64; k++) {
+        s = 0;
+        for (j = k; j < 512; j += 64) s += C[j] * X[j];
+        Y[k] = s;
+      }
+      Z[0] = Y[16]; Z[16] = Y[0] + Y[32];
+      for (k = 1; k < 16; k++) { Z[k] = Y[16 + k] + Y[16 - k]; Z[16 + k] = Y[32 + k] - Y[64 - k]; }
+      for (i = 0; i < 32; i++) {
+        s = 0;
+        for (k = 0, j = i * 32; k < 32; k++) s += MC[j + k] * Z[k];
+        sb[i * 18 + t] = (i & t & 1) ? -s : s;
+      }
+    }
+  }
+
+  function mdct(prev, cur, xr) {
+    var sb, i, k, s, z = new Float64Array(36);
+    for (sb = 0; sb < 32; sb++) {
+      for (k = 0; k < 18; k++) { z[k] = prev[sb * 18 + k]; z[k + 18] = cur[sb * 18 + k]; }
+      for (i = 0; i < 18; i++) {
+        s = 0;
+        for (k = 0; k < 36; k++) s += z[k] * MD[i * 36 + k];
+        xr[sb * 18 + i] = s;
+      }
+    }
+    for (sb = 1; sb < 32; sb++) for (k = 0; k < 8; k++) {
+      var u = sb * 18 - 1 - k, d = sb * 18 + k, bu = xr[u], bd = xr[d];
+      xr[u] = bu * CS[k] + bd * CA[k];
+      xr[d] = bd * CS[k] - bu * CA[k];
+    }
+  }
+
+  function regionBits(ix, a, b, t) {
+    var L = HLEN[t], lb = LINB[t], xl = XLEN[t], s = 0, x, y;
+    for (var i = a; i < b; i += 2) {
+      x = ix[i]; y = ix[i + 1];
+      if (x) s++; if (y) s++;
+      if (lb) { if (x > 14) { x = 15; s += lb; } if (y > 14) { y = 15; s += lb; } }
+      s += L[x * xl + y];
+    }
+    return s;
+  }
+  var GROUPS = [[1], [2, 3], [5, 6], [7, 8, 9], [10, 11, 12], [13, 15, 24]], CAPS = [1, 2, 3, 5, 7, 15];
+  function chooseTable(ix, a, b) {
+    var m = 0, i, t, c, best = 0, bb = 1e9;
+    for (i = a; i < b; i++) if (ix[i] > m) m = ix[i];
+    if (!m) return 0;
+    var cand;
+    if (m <= 15) { for (i = 0; CAPS[i] < m; i++); cand = GROUPS[i]; }
+    else {
+      for (i = 0; LB16[i] < 13 && (1 << LB16[i]) + 14 < m; i++);
+      for (c = 0; LB24[c] < 13 && (1 << LB24[c]) + 14 < m; c++);
+      cand = [16 + i, 24 + c];
+    }
+    for (i = 0; i < cand.length; i++) {
+      t = regionBits(ix, a, b, cand[i]);
+      if (t < bb) { bb = t; best = cand[i]; }
+    }
+    return best * 65536 + bb;
+  }
+
+  function countBits(ix, gi, sfb) {
+    var i = 576, c1 = 0, bits = 0, t;
+    while (i > 1 && !ix[i - 1] && !ix[i - 2]) i -= 2;
+    while (i > 3 && ix[i - 1] <= 1 && ix[i - 2] <= 1 && ix[i - 3] <= 1 && ix[i - 4] <= 1) { i -= 4; c1++; }
+    gi.big = i >> 1; gi.c1 = c1;
+    var ba = 0, bb = 0, k, v;
+    for (k = i; k < i + c1 * 4; k += 4) {
+      v = ix[k] * 8 + ix[k + 1] * 4 + ix[k + 2] * 2 + ix[k + 3];
+      ba += HLEN[32][v]; bb += 4;
+    }
+    for (k = i; k < i + c1 * 4; k++) if (ix[k]) bits++;
+    gi.c1t = ba <= bb ? 0 : 1; bits += Math.min(ba, bb);
+    var n = 0;
+    while (n < 22 && sfb[n] < i) n++;
+    var r0 = +SUBDV[n * 2], r1 = +SUBDV[n * 2 + 1];
+    gi.r0 = r0; gi.r1 = r1;
+    var a1 = Math.min(sfb[r0 + 1], i), a2 = Math.min(sfb[r0 + r1 + 2], i);
+    gi.a = [0, a1, a2, i];
+    for (k = 0; k < 3; k++) {
+      t = chooseTable(ix, gi.a[k], gi.a[k + 1]);
+      gi.t[k] = t >> 16; bits += t & 65535;
+    }
+    return gi.len = bits;
+  }
+
+  function quantize(x34, step, ix) {
+    var m = 0, v;
+    for (var i = 0; i < 576; i++) {
+      v = ix[i] = (x34[i] * step + 0.4054) | 0;
+      if (v > m) { m = v; if (m > 8206) return m; }
+    }
+    return m;
+  }
+
+  function encodeGranule(xr, maxBits, sfb, gi, ix) {
+    var x34 = gi.x34, i, a, any = 0;
+    for (i = 0; i < 576; i++) { a = Math.abs(xr[i]); x34[i] = Math.sqrt(a * Math.sqrt(a)); any |= a > 1e-12; }
+    gi.sign = xr;
+    if (!any) { ix.fill(0); gi.gain = 210; countBits(ix, gi, sfb); return; }
+    var lo = 0, hi = 255, mid;
+    while (lo < hi) {
+      mid = (lo + hi) >> 1;
+      if (quantize(x34, Q[mid], ix) <= 8206 && countBits(ix, gi, sfb) <= maxBits) hi = mid; else lo = mid + 1;
+    }
+    gi.gain = lo; quantize(x34, Q[lo], ix); countBits(ix, gi, sfb);
+  }
+
+  function writeGranule(w, ix, gi) {
+    var k, x, y, t, L, H, lb, xl, s = gi.sign;
+    for (var r = 0; r < 3; r++) {
+      t = gi.t[r]; if (!t) continue;
+      L = HLEN[t]; H = HCOD[t]; lb = LINB[t]; xl = XLEN[t];
+      for (k = gi.a[r]; k < gi.a[r + 1]; k += 2) {
+        x = ix[k]; y = ix[k + 1];
+        var lx = 0, ly = 0, cx = x, cy = y;
+        if (lb) { if (x > 14) { lx = x - 15; cx = 15; } if (y > 14) { ly = y - 15; cy = 15; } }
+        w.put(H[cx * xl + cy], L[cx * xl + cy]);
+        if (lb && cx === 15) w.put(lx, lb);
+        if (x) w.put(s[k] < 0 ? 1 : 0, 1);
+        if (lb && cy === 15) w.put(ly, lb);
+        if (y) w.put(s[k + 1] < 0 ? 1 : 0, 1);
+      }
+    }
+    for (k = gi.a[3]; k < gi.a[3] + gi.c1 * 4; k += 4) {
+      var v = ix[k] * 8 + ix[k + 1] * 4 + ix[k + 2] * 2 + ix[k + 3];
+      if (gi.c1t) w.put(15 - v, 4); else w.put(HCOD[32][v], HLEN[32][v]);
+      for (var j = 0; j < 4; j++) if (ix[k + j]) w.put(s[k + j] < 0 ? 1 : 0, 1);
+    }
+  }
+
+  function yielder() {
+    if (typeof MessageChannel === 'undefined')
+      return { wait: function () { return new Promise(function (r) { setTimeout(r, 0); }); }, close: function () {} };
+    var ch = new MessageChannel(), q = [];
+    ch.port1.onmessage = function () { q.shift()(); };
+    return {
+      wait: function () { return new Promise(function (r) { q.push(r); ch.port2.postMessage(0); }); },
+      close: function () { ch.port1.close(); }
+    };
+  }
+
+  async function encode(channels, sampleRate, kbps, opts) {
+    opts = opts || {};
+    kbps = kbps || 192;
+    var sr = sampleRate, sri = SRI[sr], bri = RATES.indexOf(kbps);
+    if (sri === undefined) throw new Error('Mp3Encoder: sample rate must be 32000, 44100 or 48000');
+    if (bri < 1) throw new Error('Mp3Encoder: unsupported bitrate ' + kbps);
+    var nch = Math.min(channels.length, 2), len = 0, c, gr, i;
+    for (c = 0; c < nch; c++) len = Math.max(len, channels[c].length);
+    var sfb = SFB[sr], side = nch === 2 ? 32 : 17;
+    var nFrames = Math.ceil((len + 1152) / 1152);
+    var fl = Math.floor(144000 * kbps / sr), frem = 144000 * kbps % sr, facc = 0;
+    var out = new Uint8Array(nFrames * (fl + 1)), pos = 0;
+    var bpc = kbps / nch, fc = bpc >= 160 ? 20000 : bpc >= 128 ? 19500 : bpc >= 96 ? 18000 : bpc >= 64 ? 16000 : 13000;
+    var cut = Math.min(576, Math.round(fc / (sr / 2) * 576));
+    var st = [], gis = [], ixs = [];
+    for (c = 0; c < nch; c++) {
+      st.push({ x: new Float64Array(512), y: new Float64Array(64), z: new Float64Array(32),
+        sb: [new Float64Array(576), new Float64Array(576), new Float64Array(576)] });
+      for (gr = 0; gr < 2; gr++) {
+        gis.push({ x34: new Float64Array(576), t: [0, 0, 0], xr: new Float64Array(576) });
+        ixs.push(new Int32Array(576));
+      }
+    }
+    var pcms = [];
+    for (c = 0; c < nch; c++) pcms.push((function (d) {
+      var n = d.length;
+      return function (k) { var v = k < n ? d[k] : 0; return v > 1 ? 1 : v < -1 ? -1 : v || 0; };
+    })(channels[c]));
+    var slots = new Int32Array(nFrames * 2), slotTotal = 0, mdDone = 0, wSlot = 0, wOff = 0;
+    var md = new Bits(8192), hd = new Bits(64);
+    function mdWrite(bytes, n) {
+      for (var j = 0; j < n; j++) {
+        while (wOff >= slots[wSlot * 2 + 1]) { wSlot++; wOff = 0; }
+        out[slots[wSlot * 2] + wOff++] = bytes[j];
+      }
+      mdDone += n;
+    }
+    var y = yielder(), t0 = Date.now();
+    try {
+      for (var f = 0; f < nFrames; f++) {
+        if (Date.now() - t0 > 50) {
+          if (opts.onProgress) opts.onProgress(f / nFrames);
+          await y.wait(); t0 = Date.now();
+        }
+        facc += frem; var pad = 0;
+        if (facc >= sr) { facc -= sr; pad = 1; }
+        var fb = fl + pad, slot = fb - 4 - side;
+        for (c = 0; c < nch; c++) {
+          var s = st[c];
+          for (gr = 0; gr < 2; gr++) {
+            subband(s, pcms[c], f * 1152 + gr * 576, s.sb[gr + 1]);
+            var xr = gis[c * 2 + gr].xr;
+            mdct(s.sb[gr], s.sb[gr + 1], xr);
+            for (i = cut; i < 576; i++) xr[i] = 0;
+          }
+          var tmp = s.sb[0]; s.sb[0] = s.sb[2]; s.sb[2] = tmp;
+        }
+        var mdb = slotTotal - mdDone;
+        if (mdb > 511) { mdWrite(new Uint8Array(mdb - 511), mdb - 511); mdb = 511; }
+        var budget = (mdb + slot) * 8, used = 0, K = 2 * nch, n = 0;
+        for (gr = 0; gr < 2; gr++) for (c = 0; c < nch; c++, n++) {
+          var gi = gis[c * 2 + gr];
+          encodeGranule(gi.xr, Math.min(4095, Math.floor((budget - used) / (K - n))), sfb, gi, ixs[c * 2 + gr]);
+          used += gi.len;
+        }
+        slots[f * 2] = pos + 4 + side; slots[f * 2 + 1] = slot;
+        hd.p = 0;
+        hd.put(0xFFFB, 16); hd.put(bri, 4); hd.put(sri, 2); hd.put(pad, 1); hd.put(0, 1);
+        hd.put(nch === 2 ? 0 : 3, 2); hd.put(0, 2); hd.put(0, 1); hd.put(1, 1); hd.put(0, 2);
+        hd.put(mdb, 9); hd.put(0, nch === 2 ? 3 : 5); hd.put(0, 4 * nch);
+        for (gr = 0; gr < 2; gr++) for (c = 0; c < nch; c++) {
+          gi = gis[c * 2 + gr];
+          hd.put(gi.len, 12); hd.put(gi.big, 9); hd.put(gi.gain, 8); hd.put(0, 4); hd.put(0, 1);
+          hd.put(gi.t[0], 5); hd.put(gi.t[1], 5); hd.put(gi.t[2], 5);
+          hd.put(gi.r0, 4); hd.put(gi.r1, 3); hd.put(0, 1); hd.put(0, 1); hd.put(gi.c1t, 1);
+        }
+        out.set(hd.b.subarray(0, 4 + side), pos);
+        pos += fb; slotTotal += slot;
+        md.p = 0;
+        for (gr = 0; gr < 2; gr++) for (c = 0; c < nch; c++) writeGranule(md, ixs[c * 2 + gr], gis[c * 2 + gr]);
+        md.flush();
+        mdWrite(md.b, md.p);
+      }
+    } finally { y.close(); }
+    if (opts.onProgress) opts.onProgress(1);
+    return out.subarray(0, pos);
+  }
+
+  g.Mp3Encoder = { encode: encode };
+  if (typeof module !== 'undefined' && module.exports) module.exports = g.Mp3Encoder;
+})(typeof window !== 'undefined' ? window : globalThis);
+
+</script>
 </head>
 <body>
 
@@ -590,29 +932,15 @@ const PINKASOL_MANIFEST = {"palette":{"blue":"#174596","paper":"#fdfdfd","orange
     <p class="mix" id="keep-mix"></p>
     <p class="code" id="keep-code"></p>
     <p class="msg" id="keep-msg"></p>
-    <div class="row"><button id="keep-share" type="button">PARTAGER PAR E-MAIL</button><button id="keep-close" class="light" type="button">FERMER</button></div>
+    <div class="row"><button id="keep-add" type="button">METTRE DANS LE MIX</button><button id="keep-replace" type="button" hidden></button></div>
+    <div class="row" style="margin-top:10px"><button id="keep-share" class="light" type="button">PARTAGER PAR E-MAIL</button><button id="keep-close" class="light" type="button">FERMER</button></div>
   </div>
 </div>
 <script>
-// La table du duo — the tracks are cards. Drop one on an instrument: that
-// instrument plays its stem of a PART of the track (a passage cut on bars,
-// the same bars for every stem). Each instrument has its own part, even on
-// the same song (owner, 2026-11-24); all start together on the same sample.
-// Double-click a song: all of it on the table (a random part); again: its
-// next part. The strip under the instruments: one row per instrument, its
-// song's parts where they are in the song; click one: that instrument only.
-// Click an instrument: mute / unmute it. The big button: stop / play the
-// table as it is (or the space bar). The die: a random table. Only clicks
-// and drags (mouse and touch). Parts are numbered in song order. The strip:
-// one row per instrument, always there (greyed when empty or muted): its
-// song's parts to choose from, a mute button, and a card dropped on it goes
-// to that instrument (owner, 2026-11-24).
 const BLUE = '#174596', PAPER = '#fdfdfd', ORANGE = '#dc8d4e', FADED = '#7f97c7', DIM = '#b9c6e2';
 const GREY_A = 0.71; // PAPER at this alpha over BLUE ≈ DIM
 let INK = PAPER, INK0 = PAPER; // the instruments' paper: faded while silent or muted
-// p5 wraps the name in quotes: close and reopen them to pass a fallback list
 const FONT = 'Avenir Next Condensed", "Arial Narrow", system-ui, sans-serif, "x';
-// Left to right: the drums first (owner, 2026-11-22)
 const INSTS = ['drums', 'piano', 'synth', 'bass'];
 const NAMES = { piano: 'PIANO', drums: 'BATTERIE', synth: 'SYNTHÉ', bass: 'BASSE' };
 const ARTICLE = { piano: 'le piano', drums: 'la batterie', synth: 'le synthé', bass: 'la basse' };
@@ -621,12 +949,9 @@ const HINT0 = 'Cliquez, glissez — le son arrive au premier geste';
 const HINT1 = 'Glissez une carte sur un instrument · touchez-le : couper / remettre · double-clic : tout le morceau · espace : lecture / arrêt';
 
 let eng = null, loadError = null, started = false;
-// Both switches on by default (owner, 2026-11-22): tempo on the drums, the
-// synth in the piano's key
 let running = false, opSeq = 0, tempoOn = true, keyOn = true;
 let hint = HINT0, hintUntil = 0, tempHint = '';
 const VOL_MAX = 1.2;
-// An instrument's spot by name (never by position: the order can change)
 const spotOf = (inst) => spots.find((s) => s.inst === inst);
 const spots = INSTS.map((inst, i) => ({ inst, i, track: null, part: 0, muted: false, vol: 1, voice: null, pending: 0,
   cx: 0, cy: 0, w: 0, h: 0, pulse: 0, shake: 0 }));
@@ -646,7 +971,6 @@ const rowRects = []; // the strip rows (drop targets), rebuilt each frame
 window.chips = chips;
 window.rowBtns = rowBtns;
 
-// ---------- rough, hand-cut shapes ----------
 function jit(seed, i, amp) {
   return [(noise(seed + i * 0.37, 1.3) - 0.5) * 2 * amp, (noise(seed + i * 0.37, 7.1) - 0.5) * 2 * amp];
 }
@@ -688,7 +1012,6 @@ function star(x, y, R, seed, arms = 6) {
   beginShape(); pts.forEach(([a, b]) => vertex(a, b)); endShape(CLOSE);
 }
 
-// ---------- instruments (linocut silhouettes, unit r) ----------
 function keys(x, y, w, h, n, seed, amp) {
   fill(BLUE); roughRect(x, y, w, h, seed, amp);
   const kw = w / n;
@@ -727,12 +1050,9 @@ function drawInstrument(inst, r, seed) {
     fill(INK);
     roughEllipse(0, 0.3 * r, 0.11 * r, 0.11 * r, seed + 12, a * 0.5);
   } else if (inst === 'synth') {
-    // narrower than the piano, fewer keys, a few knobs and faders (owner,
-    // 2026-11-22): the two read apart
     fill(INK);
     roughShape([[-0.8 * r, -0.22 * r], [0.8 * r, -0.42 * r], [0.8 * r, 0.42 * r], [-0.8 * r, 0.42 * r]], seed, a);
     fill(BLUE);
-    // 4 knobs, each with its notch
     for (let i = 0; i < 4; i++) {
       const kx = (-0.62 + i * 0.19) * r, ky = (-0.1 - i * 0.022) * r;
       roughEllipse(kx, ky, 0.075 * r, 0.075 * r, seed + 30 + i, a * 0.4);
@@ -740,7 +1060,6 @@ function drawInstrument(inst, r, seed) {
       rect(-0.012 * r, -0.07 * r, 0.024 * r, 0.045 * r);
       pop();
     }
-    // 4 faders: slots and their caps
     const caps = [0.35, 0.65, 0.2, 0.5];
     for (let i = 0; i < 4; i++) {
       const fx = (0.18 + i * 0.15) * r, top = (-0.33 + i * 0.012) * r, h = 0.27 * r;
@@ -766,12 +1085,9 @@ function drawInstrument(inst, r, seed) {
   }
 }
 
-// ---------- the ten motifs (cover vocabulary), in blue on a card ----------
 function motif(k, x, y, r, seed) {
   const a = Math.max(0.6, r * 0.04);
   noStroke(); fill(BLUE);
-  // Pinkasol (the 8th song): the album's own face, cut out of the cover
-  // (owner, 2026-11-22); its three dots while the cover loads
   if (k % 10 === 7 && COVER.complete && COVER.naturalWidth) {
     const ctx2 = drawingContext, w = COVER.naturalWidth, h = COVER.naturalHeight, d = r * 1.9;
     ctx2.save();
@@ -833,7 +1149,6 @@ function motif(k, x, y, r, seed) {
   }
 }
 
-// ---------- the table's state ----------
 const occupied = () => spots.filter((s) => s.track);
 const cardById = (id) => cards.find((c) => c.id === id);
 const partsOf = (id) => eng.byId[id].parts || [];
@@ -846,7 +1161,6 @@ function pieceFor(s) {
   const n = s.inst === 'synth' ? synthShift() : 0;
   return p && n ? { ...p, semitones: n } : p;
 }
-// The key switch: the synth (only it) moved to the piano's key, in semitones
 function synthShift() {
   const piano = spotOf('piano').track, synth = spotOf('synth').track;
   if (!keyOn || !piano || !synth || piano === synth) return 0;
@@ -854,15 +1168,11 @@ function synthShift() {
 }
 const plays = (id, k, inst) => !!partsOf(id)[k]?.playing.includes(inst);
 
-// The parts of a song (all of them: a double-click goes through every one)
 const offered = (id) => partsOf(id).map((_, k) => k);
-// The parts an instrument's row offers: only those where it really plays
-// (owner, 2026-11-24: no silent loops on a row); all if it never does
 function offeredFor(s, id = s.track) {
   const ks = offered(id).filter((k) => plays(id, k, s.inst));
   return ks.length ? ks : offered(id);
 }
-// Double-click: the first `all` part, else the fullest
 function defaultPart(id) {
   const parts = partsOf(id);
   const all = parts.findIndex((p) => p.all);
@@ -873,14 +1183,10 @@ function defaultPart(id) {
 }
 const setPart = (id, k) => spots.forEach((s) => { if (s.track === id) s.part = k; });
 
-// Start these spots together (same sample: next bar, or now); their old
-// voices and `extra` stop at that moment. A newer operation on a spot wins
-// `now`: the whole table right away (a fresh clock, the old voices fade in
-// 30 ms); else on the next bar of the running clock
 async function launch(list, extra = [], now = false) {
   const id = ++opSeq;
+  stopSong();
   if (presetPending) { presetPending = false; hint = HINT1; }
-  // the drums first: with the tempo switch on, the first piece leads
   list = list.filter((s) => s.track).sort((a, b) => (b.inst === 'drums') - (a.inst === 'drums'));
   list.forEach((s) => { s.pending = id; });
   const owners = [], pieces = [];
@@ -897,13 +1203,10 @@ async function launch(list, extra = [], now = false) {
     v.setGain(gainOf(s), 0.02);
   });
 }
-// The spot's gain: its slider, or nothing when muted
 const gainOf = (s) => (s.muted ? 0 : s.vol);
 function startTable(extra = []) {
   if (!occupied().length) return;
   running = true;
-  // the whole table again, right away: a fresh clock (the drums' when the
-  // switch is on), every instrument aligned
   return launch(occupied(), extra, true);
 }
 const drumsOn = (id) => spotOf('drums').track === id;
@@ -914,7 +1217,6 @@ function stopTable() {
 }
 function relaunchGroup(id, extra = []) {
   if (!running) return startTable(extra);
-  // the drums change while they lead: the whole table follows them
   if (tempoOn && drumsOn(id)) return startTable(extra);
   return launch(spots.filter((s) => s.track === id), extra);
 }
@@ -924,7 +1226,6 @@ function drop(s, id) {
   s.voice = null;
   const mate = spots.find((x) => x !== s && x.track === id);
   s.track = id; s.muted = false;
-  // the mates' part (as recorded) when it plays there, else its first part
   const k = mate && plays(id, mate.part, s.inst) ? mate.part : null;
   s.part = k ?? (offeredFor(s, id).find((j) => partsOf(id)[j].all) ?? offeredFor(s, id)[0]);
   if (running && keyOn && (s.inst === 'piano' || s.inst === 'synth')) startTable([old]);
@@ -934,7 +1235,6 @@ function drop(s, id) {
 function silence(s) {
   silenceAll([s]);
 }
-// Take these instruments off the table at once (one restart at most)
 function silenceAll(list) {
   const leader = tempoOn && running && list.some((s) => s.inst === 'drums');
   const keyed = keyOn && running && list.some((s) => s.inst === 'piano' || s.inst === 'synth');
@@ -946,8 +1246,6 @@ function silenceAll(list) {
   else if (leader || keyed) startTable(); // a new leader, or the synth's key
   layout();
 }
-// The one switch: tempo matched to the drums AND the synth keyed to the
-// piano, or both free
 function toggleAlign() {
   const on = !(tempoOn && keyOn);
   tempoOn = keyOn = on;
@@ -955,23 +1253,17 @@ function toggleAlign() {
   if (running) startTable();
   say(on ? 'Aligné : tempo de la batterie, synthé dans le ton du piano' : 'Libres : chacun son tempo et sa tonalité');
 }
-// The key switch: free, or the synth moved to the piano's key
 function toggleKey() {
   keyOn = !keyOn;
   if (running) startTable();
   say(keyOn ? 'Le synthé suit la tonalité du piano' : 'Tonalité libre');
 }
-// The tempo switch: free, or every instrument on the drums' tempo
 function toggleTempo() {
   tempoOn = !tempoOn;
   eng.tempoMatch = tempoOn;
   if (running) startTable();
   say(tempoOn ? 'Tempo calé sur la batterie' : 'Tempo libre : chacun à sa vitesse');
 }
-// A part chip: right away, the whole table restarts (this track on its new
-// part, the others on theirs), all aligned
-// A part for one instrument only (a strip row, its ‹ ›): the table restarts
-// aligned
 function spotPart(s, k) {
   s.part = k;
   startTable();
@@ -988,10 +1280,6 @@ function toggle(s) {
   if (s.voice) s.voice.setGain(gainOf(s), 0.08);
   say(s.muted ? `${NAMES[s.inst]} coupé — touchez-le pour le remettre` : `${NAMES[s.inst]} remis`);
 }
-// Double-click: the whole track on the table, on a RANDOM part (owner,
-// 2026-11-22), another one than the part it's on, when it has several. The
-// same song double-clicked again (still the whole table): its next part, in
-// turn (owner, 2026-11-24)
 let lastWhole = null; // { id, k }: the last double-clicked song and its part
 function wholeTrack(id) {
   const n = eng.byId[id].parts.length;
@@ -1015,8 +1303,6 @@ function wholeTrack(id) {
   layout();
   say(`${eng.byId[id].title}, partie ${k + 1} : le morceau tel qu'on le joue`);
 }
-// The die: a random track on each instrument, and for each track a part
-// where all the instruments taken from it really play (else roll again)
 function rollTable() {
   const pick = (a) => a[Math.floor(Math.random() * a.length)];
   for (let tries = 0; tries < 200; tries++) {
@@ -1062,10 +1348,6 @@ function mainButton() {
 }
 function say(t, ms = 2200) { tempHint = t; hintUntil = millis() + ms; }
 
-// ---------- layout ----------
-// Desktop: buttons at the top, 4 instruments in a row, the strip, 2×5 cards.
-// Phone portrait: 2×2 instruments, 2×5 compact cards, the buttons at the
-// bottom (thumb). Phone landscape: one row of cards, the strip in 2 columns
 const MIN_TOUCH = 44;
 const ROW_BTNS_W = MIN_TOUCH + 4; // the strip rows' mute button: its room at the right end
 let L = { portrait: false, stripCols: 1, stripX0: 0, stripX1: 0, lines: [], labelW: 0, hintLines: 1, cardRows: 2 };
@@ -1089,7 +1371,6 @@ function layout() {
   let top = portrait ? 42 : 66;
   const bottomBar = portrait ? 100 : 0;
   const g = Math.max(6, W * 0.012);
-  // cards
   L.cardRows = shortH && !portrait ? 1 : 2;
   const perRow = 10 / L.cardRows;
   const cardW = (W - 2 * pad - (perRow - 1) * g) / perRow;
@@ -1098,7 +1379,6 @@ function layout() {
   else if (portrait) cardH = Math.max(MIN_TOUCH + 6, Math.min(cardW * 1.15, 84));
   else cardH = Math.min(cardW * 1.3, (H * 0.36 - g) / 2);
   const deckH = L.cardRows * cardH + (L.cardRows - 1) * g;
-  // strip
   L.stripCols = eng && W >= 760 && H < 560 ? 2 : 1;
   L.labelW = W < 640 ? 40 : 160;
   const colW = (W - 2 * pad - (L.stripCols - 1) * 16) / L.stripCols;
@@ -1110,17 +1390,12 @@ function layout() {
   }
   const stripH = L.lines.length ? L.lines.reduce((a, l) => a + l.h, 0) : 40;
   L.colW = colW;
-  // hint: one or two lines, never under 12 px
   textSize(12); textStyle(BOLD);
   L.hintLines = textWidth(HINT1.toUpperCase()) > W - 24 ? 2 : 1;
   const hintH = L.hintLines === 2 ? 36 : 24;
   let spotsH = Math.max(90, H - top - bottomBar - deckH - pad - stripH - hintH - 10);
-  // one row of instruments needs no more height than its width gives: the
-  // rest goes around the page (centred), not into a tall empty row
   const rowMax = ((W - 2 * pad) / 4) * 0.9 + 60;
   if (spotsH > rowMax) { top += (spotsH - rowMax) / 2; spotsH = rowMax; }
-  // the instruments: always one row of four; a volume slider beside each
-  // only when there is room for it
   const cols = 4, rws = 1;
   L.sliders = (W - 2 * pad) / 4 * 0.92 >= 200;
   const cw = (W - 2 * pad) / cols, chh = spotsH / rws;
@@ -1137,14 +1412,10 @@ function layout() {
   buttons.play = { x: portrait ? W / 2 + 10 : W / 2, y: by, r: portrait ? 28 : 24 };
   buttons.dice = { x: buttons.play.x + (portrait ? 66 : 76), y: by, r: portrait ? 22 : 19 };
   buttons.keep = { x: buttons.play.x - 160, y: by - 22, w: 112, h: 44 }; // ♥ Garder, left of play
-  // the switch: left of play (its label beside it)
-  // the two switches: stacked left of play on a phone; else tempo left of
-  // play, key right of the die
   if (portrait) {
     buttons.tempo = { x: pad, y: by - 44, w: sw.w, h: 44, pill: 'left' };
     buttons.key = { x: pad, y: by, w: sw.w, h: 44, pill: 'left' };
   } else {
-    // one switch: tempo and key aligned (or both free), right of the face
     const kx = buttons.dice.x + 100;
     buttons.tempo = { x: kx, y: by - 22, w: Math.min(320, W - pad - kx), h: 44, pill: 'left' };
     buttons.key = { x: -999, y: -999, w: 0, h: 0 };
@@ -1157,34 +1428,19 @@ function layout() {
   });
 }
 
-// ---------- compact mode (a small canvas: the tile on the wall, a phone) ----------
-// Four big instruments (tap: mute), ten round song tokens (tap: the whole
-// song on a random part, again: its next part; drag onto an instrument: that
-// instrument plays it), play/stop and the random face. No strip, no
-// switches (they stay on), no sliders, one short line of hint
 const SHORT_HINT = 'Touchez une chanson · glissez-la sur un instrument';
-// The phone's layout at every size (owner, 2026-11-24), scaled up on big
-// screens: laid out on a virtual canvas of VW × VH, drawn at U times
 const isCompact = () => true;
 let U = 1, VW = 0, VH = 0;
-// the effects' knobs; the filter's starts at noon (left: low-pass, right:
-// high-pass, owner 2026-11-24)
 const KNOBS = [
   { name: 'reverb', label: 'RÉVERB' }, { name: 'delay', label: 'DELAY' },
   { name: 'filter', label: 'FILTRE', bipolar: true, ends: ['BAS', 'HAUT'] }, // always "FILTRE" (owner)
-  // the tempo: noon = as recorded, left slower, right faster; live while
-  // turned (the pitch moves), then on the next bar stretched, pitch kept
   { name: 'tempo', label: 'TEMPO', bipolar: true, ends: ['−', '+'], onLabel: () => `TEMPO ${Math.round(eng.fx.speed * 100)} %` },
 ];
-// a knob's position, 0..1 (the filter: -1..1 in the engine, noon = 0.5)
 const knobPos = (k) => { const v = eng.fx.values[k.name]; return k.bipolar ? (v + 1) / 2 : v; };
 let lastKnobTap = { k: null, t: 0 };
 let compactIssues = []; // texts that would not fit (tests)
 
-// The instruction, always there (people won't know what to do otherwise)
 const COMPACT_HINT = "Touchez une chanson pour l'écouter, glissez-la sur un instrument pour changer ce qu'il joue";
-// Fit a text in `w`: the largest size from `max` down to 9 px, on one line,
-// else two lines cut at the separator nearest the middle (never truncated)
 function fitLines(str, w, max = 12) {
   textStyle(BOLD);
   const s = str.toUpperCase();
@@ -1212,18 +1468,14 @@ function layoutCompact() {
   const back = document.getElementById('back');
   if (back) back.style.display = 'none';
   const short = H < 420;
-  // top: play/stop and the random face; bottom: ♥ Garder (all >= 44 px)
-  const tbH = short ? 46 : 64, bbH = short ? 46 : 60;
+  const tbH = short ? 46 : 54;
+  const oneRow = short || W >= 640;
+  const bbH = short ? 46 : oneRow ? 60 : 44 + 6 + 54;
   if (short) pad = 5;
-  // tokens: one row of 10 when there is room, else two rows of 5
   const perRow = (W - 2 * pad) / 10 >= 56 ? 10 : 5;
   const rows = 10 / perRow;
   const slot = (W - 2 * pad) / perRow;
-  // the disc: >= 44 px, or 36 on short screens (its touch target stays the
-  // whole cell, disc and name, >= 44 px)
   const d = short ? Math.min(40, slot - 10) : Math.max(44, Math.min(slot - 10, 62, H * (rows === 1 ? 0.15 : 0.12)));
-  // names under the tokens, always: the largest size (13 to 8.5 px) where
-  // every name fits its slot; a name still too long goes on two lines
   textStyle(BOLD);
   let ts = Math.min(13, Math.max(8.5, d * 0.24));
   textSize(ts);
@@ -1241,42 +1493,41 @@ function layoutCompact() {
   const titleH = lines * (ts + 2) + 4;
   L.tokTitles = true; L.tokSize = ts; L.tokD = d; L.tokSlot = slot;
   const tokensH = rows * (d + titleH) + (rows - 1) * 6;
-  // the instruction: one or two lines, >= 9 px
   L.hintFit = fitLines(COMPACT_HINT, W - 2 * pad, short ? 11 : 12);
   const hintH = L.hintFit.lines.length * (L.hintFit.size + 3) + (short ? 6 : 12);
   L.hintH = hintH;
-  // the instruments: one row of four (drawing, song, ‹ ›); what is left
-  // short screens: the ‹ › go in the song's line (no row of their own)
   L.inline = short;
   L.arrowsH = short ? 0 : ARROWS_H;
   const gap = short ? 2 : 10;
   const cw = (W - 2 * pad) / 4;
-  // the effects' knobs under the buttons, when the instruments keep >= 150 px
   let kh = short ? 0 : 78;
-  if (H - 2 * pad - (tbH + gap + hintH + tokensH + gap + bbH) - kh < 150) kh = 0;
-  const fixed = tbH + kh + gap + hintH + tokensH + gap + bbH;
+  if (H - 2 * pad - (gap + hintH + tokensH + gap + bbH) - kh < 150) kh = 0;
+  const ctlH = kh || tbH;
+  const fixed = ctlH + gap + hintH + tokensH + gap + bbH;
   const ch = Math.max(60, Math.min(H - 2 * pad - fixed, cw * 1.25 + 24 + (short ? 16 : L.arrowsH)));
-  // the whole stack centred
   let y = Math.max(pad, (H - fixed - ch) / 2);
-  // play / stop alone at the top: no random button (owner, 2026-11-24)
-  buttons.play = { x: W / 2, y: y + tbH / 2, r: short ? 21 : 24 };
+  const rowW = Math.min(W - 2 * pad, 620), x0 = W / 2 - rowW / 2;
+  const ky = y + (kh ? 26 : ctlH / 2);
   buttons.dice = null;
-  // ↺ RESET: every effect knob back to zero, right of play
-  buttons.reset = { x: W / 2 + 46, y: y + tbH / 2 - 22, w: 84, h: 44 };
-  y += tbH;
-  const kgap = Math.min(120, (W - 2 * pad) / KNOBS.length);
+  if (kh) {
+    buttons.play = { x: x0 + 28, y: ky, r: 24 };
+    buttons.reset = { x: x0 + rowW - 46, y: ky - 22, w: 44, h: 44, round: true };
+  } else { // no knobs: the two side by side, centred
+    buttons.play = { x: W / 2 - 30, y: ky, r: short ? 21 : 24 };
+    buttons.reset = { x: W / 2 + 8, y: ky - 22, w: 44, h: 44, round: true };
+  }
+  const kx0 = x0 + 62, kx1 = x0 + rowW - 54, kgap = Math.min(120, (kx1 - kx0) / KNOBS.length);
+  L.knobEnds = kgap < 80 ? null : kgap < 100 ? 4 : 12;
   KNOBS.forEach((k, i) => {
     k.r = kh ? 20 : 0;
-    k.x = W / 2 + (i - (KNOBS.length - 1) / 2) * kgap;
-    k.y = y + 28;
+    k.x = (kx0 + kx1) / 2 + (i - (KNOBS.length - 1) / 2) * kgap;
+    k.y = ky;
   });
-  y += kh;
+  y += ctlH;
   spots.forEach((s, i) => {
     s.w = cw - 6; s.h = ch - 6;
     s.cx = pad + cw * (i + 0.5);
     s.cy = y + ch / 2;
-    // ‹ › (>= 40 px targets, reaching up over the song's line when the row
-    // is short), or a single › when two don't fit
     if (L.inline) { // in the song's line: › at its right end (‹ at the left when wide)
       const cy = s.cy + s.h / 2 - 16;
       s.arrows = s.w >= 150
@@ -1298,12 +1549,24 @@ function layoutCompact() {
     c.y = y + Math.floor(i / perRow) * (d + titleH + 6);
   });
   y += tokensH + gap;
-  const kw = Math.min(140, W - 2 * pad);
-  buttons.keep = { x: W / 2 - kw / 2, y: y + (bbH - 44) / 2, w: kw, h: 44 };
+  const kw = 112, ew = 72;
+  if (oneRow) {
+    const by = y + (bbH - 44) / 2;
+    buttons.keep = { x: pad, y: by, w: kw, h: 44 };
+    buttons.songPlay = { x: pad + kw + 4, y: by, w: 104, h: 44 };
+    buttons.export = { x: W - pad - ew, y: by, w: ew, h: 44 };
+    L.track = { x: pad + kw + 114, y: y + 3, w: W - 2 * pad - kw - 114 - ew - 6, h: bbH - 6 };
+  } else {
+    buttons.keep = { x: pad, y, w: kw, h: 44 };
+    buttons.songPlay = { x: pad + kw + 6, y, w: 104, h: 44 };
+    buttons.export = { x: W - pad - ew, y, w: ew, h: 44 };
+    L.track = { x: pad, y: y + 50, w: W - 2 * pad, h: 54 };
+  }
   buttons.tempo = { x: -999, y: -999, w: 0, h: 0 };
   buttons.key = { x: -999, y: -999, w: 0, h: 0 };
 }
 const ARROWS_H = 40;
+const BADGE_GAP = 9; // between an instrument's song badge and its title
 
 function drawCompact() {
   background(BLUE);
@@ -1320,8 +1583,7 @@ function drawCompactScaled() {
   drawButtons();
   drawKnobs();
   drawResetButton();
-  // the instruction above the tokens; a shared table waiting for a gesture,
-  // or a passing message, take its place (on paper for the shared table)
+  drawSong();
   textAlign(CENTER, CENTER); textStyle(BOLD);
   let f = L.hintFit;
   const msg = presetPending ? PRESET_HINT : millis() < hintUntil ? tempHint : null;
@@ -1345,7 +1607,6 @@ function drawCompactScaled() {
     text(loadError ? 'ERREUR : ' + loadError : 'CHARGEMENT…', VW / 2, VH * 0.75);
     return;
   }
-  // an orange ring: every song on at least one instrument (owner, 2026-11-24)
   const onTable = new Set(occupied().map((s) => s.track));
   for (const c of cards) {
     if (drag && drag.card === c && !drag.from && drag.moved) {
@@ -1369,8 +1630,6 @@ function drawCompactScaled() {
   }
 }
 
-// The ‹ › under an instrument: small paper buttons, 40 px targets
-// (faded, and doing nothing, when the song has a single part to offer)
 const canStep = (s) => !!s.track && offeredFor(s).length > 1;
 function drawArrows(s) {
   const on = canStep(s);
@@ -1379,7 +1638,6 @@ function drawArrows(s) {
     if (!on) drawingContext.globalAlpha = 0.35;
     fill(s.muted ? FADED : PAPER);
     roughEllipse(x, y, 13, 13, 1320 + s.i * 5 + i, 0.6);
-    // a thick cut chevron (the font's ‹ › are too thin)
     noFill(); stroke(BLUE); strokeWeight(3); strokeJoin(ROUND); strokeCap(ROUND);
     const k = a.dir < 0 ? -1 : 1;
     beginShape(); vertex(x - k * 3, y - 6); vertex(x + k * 3, y); vertex(x - k * 3, y + 6); endShape();
@@ -1388,7 +1646,6 @@ function drawArrows(s) {
   });
 }
 
-// The song holding the whole table (every occupied instrument), if any
 function singleSong() {
   const on = occupied();
   return on.length && on.every((s) => s.track === on[0].track) ? on[0].track : null;
@@ -1416,8 +1673,8 @@ function drawSpotCompact(s) {
   const lh = L.inline ? 32 : 18; // the song's line under the drawing (then the ‹ › row)
   const area = s.h - lh - (L.inline ? 0 : L.arrowsH || ARROWS_H) - 4;
   const r = Math.min(s.w * 0.42, area * 0.42);
-  const on = !!(s.track && running);
-  const lv = on && s.voice && s.voice.ready ? s.voice.level() : 0;
+  const on = !!(s.track && (running || songOn()));
+  const lv = songOn() ? (s.muted ? 0 : song.level) : on && s.voice && s.voice.ready ? s.voice.level() : 0;
   s.pulse = lerp(s.pulse, lv, 0.35);
   s.shake *= 0.88;
   const top = s.cy - s.h / 2;
@@ -1447,7 +1704,6 @@ function drawSpotCompact(s) {
   instrumentStars(s, r, on && !s.muted, lv);
   drawCat(s, r, 'front');
   pop();
-  // the song it plays: motif, title, part; else the instrument's name
   const y = L.inline ? top + s.h - 16 : top + s.h - (L.arrowsH || ARROWS_H) - lh / 2 - 1;
   if (s.track && s.arrows) drawArrows(s);
   textStyle(BOLD); textAlign(LEFT, CENTER);
@@ -1455,22 +1711,21 @@ function drawSpotCompact(s) {
   const draggingFromHere = drag && drag.moved && drag.from === s;
   if (s.track && !draggingFromHere) {
     const c = cardById(s.track);
-    // the room beside the ‹ › when they share the line (short screens)
     const nA = L.inline && s.arrows ? s.arrows.length : 0;
     const room = s.w - nA * 40 - (nA ? 4 : 0);
     const mid = nA === 1 ? s.cx - 20 : s.cx;
     let label = `${c.title} · ${s.part + 1}`;
-    const badge = 16;
-    while (ts > 11 && textWidth(label) + badge + 4 > room) { ts -= 0.5; textSize(ts); }
-    if (textWidth(label) + badge + 4 > room) label = `· ${s.part + 1}`; // the motif says the song
-    const withBadge = textWidth(label) + badge + 4 <= room || label.startsWith('·');
-    const tw = textWidth(label) + (withBadge ? badge + 4 : 0);
+    const badge = 16, bg = BADGE_GAP;
+    while (ts > 11 && textWidth(label) + badge + bg > room) { ts -= 0.5; textSize(ts); }
+    if (textWidth(label) + badge + bg > room) label = `· ${s.part + 1}`; // the motif says the song
+    const withBadge = textWidth(label) + badge + bg <= room || label.startsWith('·');
+    const tw = textWidth(label) + (withBadge ? badge + bg : 0);
     if (tw > room) compactIssues.push('spot ' + label);
     let x = mid - tw / 2;
     if (withBadge) {
       fill(s.muted ? FADED : PAPER); roughEllipse(x + badge / 2, y, badge / 2, badge / 2, 600 + c.i, 0.6);
       motif(c.i, x + badge / 2, y, badge * 0.32, 700 + c.i * 17);
-      x += badge + 4;
+      x += badge + bg;
     }
     fill(s.muted ? FADED : PAPER);
     text(label, x, y);
@@ -1480,15 +1735,8 @@ function drawSpotCompact(s) {
   }
 }
 
-// A tap on a token: as a double-click on a card (the whole song; again:
-// its next part)
 const tapToken = (id) => wholeTrack(id);
 
-// ---------- presets: a table as a short code ----------
-// "1~d07.2-p01.3-s08.4m-b0-a1": version 1; per instrument (d drums, p piano,
-// s synth, b bass) the song's number (01-10, 0 = none), "." its part
-// (1-based), "m" when muted; "a1"/"a0" the align switch. Charset
-// [A-Za-z0-9._~-], at most 200 chars. Anything unknown or invalid is ignored
 const PRESET_LETTERS = { drums: 'd', piano: 'p', synth: 's', bass: 'b' };
 const PRESET_HINT = 'Touchez ▶ pour écouter cette combinaison';
 let presetPending = false;
@@ -1499,8 +1747,6 @@ function encodePreset() {
     const n = eng.tracks.findIndex((t) => t.id === s.track) + 1;
     return `${l}${String(n).padStart(2, '0')}.${s.part + 1}${s.muted ? 'm' : ''}`;
   });
-  // effects: "e" + reverb 0-9, delay 0-9, filter 0-8 (4 = noon), left out
-  // when off; the tempo: "t" + its percent (71-141), left out at 100
   const fx = KNOBS.filter((k) => k.name !== 'tempo').map((k) => Math.round(knobPos(k) * (k.bipolar ? 8 : 9))).join('');
   const pct = Math.round(eng.fx.speed * 100);
   return '1~' + parts.join('-') + `-a${tempoOn && keyOn ? 1 : 0}` + (fx === '004' ? '' : `-e${fx}`) + (pct === 100 ? '' : `-t${pct}`);
@@ -1530,7 +1776,6 @@ function decodePreset(code) {
   }
   return Object.keys(out.spots).length || out.align !== null || out.fx || out.tempo ? out : null;
 }
-// The table as the code says, silent until a gesture (browsers need one)
 function applyPreset(p) {
   if (!p) return false;
   stopTable();
@@ -1548,14 +1793,10 @@ function applyPreset(p) {
   layout();
   return true;
 }
-// The frame's hash, from the site: "#page=<the tile page's address>&preset=<code>"
-// (the playground: "#preset=<code>" alone)
 const DEFAULT_PAGE = 'https://picasol.fr/code/remix-pinkasol';
 function hashParams() {
   try { return new URLSearchParams((location.hash || '').replace(/^#/, '')); } catch (e) { return new URLSearchParams(); }
 }
-// The page to link to: an https:// address (http://localhost for tests),
-// without its own query or hash, <= 300 chars; else picasol.fr's
 function pageUrl() {
   const p = hashParams().get('page');
   if (p && p.length <= 300 && !/[?#\s]/.test(p)) {
@@ -1571,14 +1812,12 @@ function loadPresetFromHash() {
   const code = hashParams().get('preset');
   return code ? applyPreset(decodePreset(code)) : false;
 }
-// One line describing the mix, for the e-mail
 function mixLine() {
   return INSTS.map((inst) => spotOf(inst)).filter((s) => s.track)
     .map((s) => `${NAMES[s.inst].toLowerCase()} : ${eng.byId[s.track].title} ${s.part + 1}${s.muted ? ' (coupé)' : ''}`)
     .join(' · ');
 }
 
-// The "Garder" panel (HTML: the code must be selectable)
 let shareWaiting = false, shareTimer = null;
 const $ = (id) => document.getElementById(id);
 function openKeep() {
@@ -1589,6 +1828,10 @@ function openKeep() {
   $('keep-msg').textContent = '';
   $('keep').hidden = false;
   window.lastPreset = encodePreset();
+  const rp = $('keep-replace');
+  const ls = song.sections[song.sel];
+  rp.hidden = !(ls && ls.id === song.loaded);
+  rp.textContent = `REMPLACER LA SECTION ${song.sel + 1}`;
 }
 function closeKeep() { $('keep').hidden = true; shareWaiting = false; clearTimeout(shareTimer); }
 function shareFallback() {
@@ -1614,8 +1857,6 @@ window.addEventListener('message', (e) => {
 });
 const keepOpen = () => !$('keep').hidden;
 
-// The effects' knobs: a paper disc, its value as an orange arc (270°) and a
-// blue pointer; 0 = no effect. Drag up / right to turn, double-tap: 0
 const KA0 = Math.PI * 0.75, KA1 = Math.PI * 2.25;
 function drawKnobs() {
   if (!eng) return;
@@ -1635,14 +1876,13 @@ function drawKnobs() {
     fill(on ? PAPER : FADED); textStyle(BOLD); textSize(11); textAlign(CENTER, CENTER);
     const label = k.onLabel && on ? k.onLabel(p) : k.label;
     text(label, k.x, k.y + k.r + 16);
-    if (k.ends) { // small marks at the ends (filter: low / high; tempo: − / +)
+    if (k.ends && L.knobEnds != null) { // small marks at the ends (filter: low / high; tempo: − / +)
       fill(on ? PAPER : FADED); textSize(k.ends[0].length > 1 ? 9 : 13);
-      text(k.ends[0], k.x - k.r - 12, k.y + k.r + 2); text(k.ends[1], k.x + k.r + 14, k.y + k.r + 2);
+      const e = L.knobEnds;
+      text(k.ends[0], k.x - k.r - e, k.y + k.r + 2); text(k.ends[1], k.x + k.r + e + 2, k.y + k.r + 2);
     }
   });
 }
-// The tempo knob let go: on the next bar, every instrument again, stretched
-// to the new tempo (pitch back where it belongs, no jump to the loop's start)
 function settleTempo() {
   if (running && occupied().length) launch(occupied());
 }
@@ -1657,7 +1897,6 @@ function setKnob(k, p) { // p: the position, 0..1
   eng.fx.set(k.name, k.bipolar ? p * 2 - 1 : p);
 }
 
-// The effects at rest: reverb and delay at 0, filter and tempo at noon
 const knobRest = (k) => (k.bipolar ? 0.5 : 0);
 const fxAtRest = () => !eng || KNOBS.every((k) => Math.abs(knobPos(k) - knobRest(k)) < 1e-6);
 function drawResetButton() {
@@ -1665,6 +1904,14 @@ function drawResetButton() {
   if (!r) return;
   const idle = fxAtRest();
   fill(idle ? FADED : PAPER);
+  if (r.round) { // a small paper disc, its name under it like the knobs'
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    roughEllipse(cx, cy, 17, 17, 1390, 0.8);
+    fill(BLUE); textStyle(BOLD); textSize(20); textAlign(CENTER, CENTER);
+    text('↺', cx, cy);
+    if (KNOBS[0].r) { fill(idle ? FADED : PAPER); textSize(11); text('RESET', cx, KNOBS[0].y + KNOBS[0].r + 16); }
+    return;
+  }
   roughRect(r.x + 2, r.y + 8, r.w - 4, r.h - 16, 1390, 1);
   fill(BLUE); textStyle(BOLD); textSize(12); textAlign(CENTER, CENTER);
   text('↺ RESET', r.x + r.w / 2, r.y + r.h / 2 - 1);
@@ -1689,7 +1936,6 @@ function drawKeepButton() {
   fill(BLUE); text(label, x0 + hw, k.y + k.h / 2 - 1);
 }
 
-// Compact: the part of an instrument's song, one step back or on
 function stepPart(s, dir) {
   if (!s.track) return;
   const id = s.track, ks = offeredFor(s);
@@ -1700,18 +1946,353 @@ function stepPart(s, dir) {
   spotPart(s, k);
 }
 
-// ---------- p5 ----------
+const SONG_MAX = 40, LOOPS_MAX = 32;
+const song = { sections: [], sel: -1, player: null, rendered: null, key: '', job: null, busy: '', progress: 0, rects: [], level: 0, at: -1 };
+let secSeq = 0;
+const songOn = () => !!(song.player && song.player.playing);
+function sectionSpec(code) {
+  const p = decodePreset(code);
+  if (!p) return null;
+  const align = p.align ?? true;
+  const items = [];
+  for (const inst of INSTS) {
+    const v = p.spots[inst];
+    if (!v) continue;
+    const pt = eng.part(v.track, v.part), pc = pt && pt[inst];
+    if (!pc) continue;
+    const pi = p.spots.piano;
+    const n = inst === 'synth' && align && pi && pi.track !== v.track ? eng.keyShift(eng.byId[v.track].key, eng.byId[pi.track].key) : 0;
+    items.push({ p: n ? { ...pc, semitones: n } : pc, gain: v.muted ? 0 : 1 });
+  }
+  const fx = p.fx ? { reverb: p.fx[0], delay: p.fx[1], filter: p.fx[2] * 2 - 1 } : {};
+  return { items, align, speed: (p.tempo || 100) / 100, fx, dec: p };
+}
+function sectionOf(code, loops) {
+  const spec = sectionSpec(code);
+  if (!spec || !spec.items.some((it) => it.gain > 0)) return null;
+  const plan = eng.songPlan({ ...spec, loops: 1 });
+  const n = loops || Math.max(1, Math.round(8 / (plan.unit / plan.bar)));
+  return { id: ++secSeq, code, spec, plan, loops: Math.min(LOOPS_MAX, n) };
+}
+const secDur = (sec) => sec.plan.unit * sec.loops;
+const songLength = () => song.sections.reduce((a, s) => a + secDur(s), 0);
+const songKey = () => song.sections.map((s) => `${s.code}*${s.loops}`).join('_');
+function songChanged() {
+  if (songOn()) say('Morceau arrêté : il a changé');
+  stopSong();
+}
+function addSection(code = encodePreset()) {
+  if (song.sections.length >= SONG_MAX) return say(`Le morceau est complet (${SONG_MAX} sections)`), false;
+  const sec = sectionOf(code);
+  if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
+  song.sections.push(sec);
+  song.sel = song.sections.length - 1;
+  songChanged();
+  say(`Section ${song.sections.length} ajoutée au morceau`);
+  return true;
+}
+function replaceSection(i, code = encodePreset()) {
+  const old = song.sections[i], sec = old && sectionOf(code, old.loops);
+  if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
+  song.sections[i] = sec;
+  songChanged();
+  say(`Section ${i + 1} remplacée`);
+  return true;
+}
+function removeSection(i) {
+  const [gone] = song.sections.splice(i, 1);
+  song.undo = { sec: gone, i, until: millis() + 6000 };
+  song.sel = Math.min(song.sel, song.sections.length - 1);
+  if (!song.sections.length) song.sel = -1;
+  songChanged();
+  say(`Section ${i + 1} retirée`);
+}
+function undoRemove() {
+  const u = song.undo;
+  song.undo = null;
+  if (!u || song.sections.length >= SONG_MAX) return;
+  song.sections.splice(Math.min(u.i, song.sections.length), 0, u.sec);
+  song.sel = Math.min(u.i, song.sections.length - 1);
+  songChanged();
+  say(`Section ${song.sel + 1} remise`);
+}
+function moveSection(from, to) {
+  if (from === to) return;
+  const [sec] = song.sections.splice(from, 1);
+  song.sections.splice(to, 0, sec);
+  song.sel = to;
+  songChanged();
+}
+function setLoops(sec, n) {
+  n = Math.min(LOOPS_MAX, Math.max(1, Math.round(n)));
+  if (n === sec.loops) return;
+  sec.loops = n;
+  songChanged();
+}
+async function renderedSong() {
+  const key = songKey();
+  if (song.rendered && song.key === key) return song.rendered;
+  if (song.job && song.job.key === key) return song.job.p;
+  const p = eng.renderSong(song.sections.map((s) => ({ ...s.spec, loops: s.loops })), { onProgress: (f) => { song.progress = f; } });
+  song.job = { key, p };
+  try {
+    const r = await p;
+    song.rendered = r; song.key = key;
+    return r;
+  } finally { if (song.job && song.job.p === p) song.job = null; }
+}
+async function playSong() {
+  if (song.busy) return;
+  if (songOn()) { stopSong(); return say('Morceau arrêté'); }
+  if (!song.sections.length) return say('Le morceau est vide : ♥ Garder, puis « Mettre dans le mix »', 3500);
+  const key = songKey();
+  song.busy = 'play'; song.progress = 0;
+  let r;
+  try { r = await renderedSong(); } catch (e) { console.error(e); return say('Le morceau ne se prépare pas'); } finally { song.busy = ''; }
+  if (!r || songKey() !== key) return; // changed meanwhile
+  stopTable();
+  const from = song.sel >= 0 && song.sel < r.marks.length ? r.marks[song.sel].t0 : 0;
+  const pl = eng.playBuffer(r.buffer, from);
+  song.player = pl; song.at = -1;
+  pl.onended = () => { if (song.player === pl) song.player = null; };
+  say(song.sel > 0 ? `Le morceau, depuis la section ${song.sel + 1}` : 'Le morceau, du début');
+}
+function stopSong() {
+  if (song.player) song.player.stop();
+  song.player = null;
+}
+function followSong() {
+  if (!songOn() || !song.rendered) { song.level = 0; song.at = -1; return null; }
+  const t = song.player.position();
+  song.level = song.player.level();
+  const i = song.rendered.marks.findIndex((m) => t >= m.t0 && t < m.t0 + m.dur);
+  if (i >= 0 && i !== song.at) {
+    song.at = i;
+    const d = song.sections[i].spec.dec;
+    INSTS.forEach((inst) => {
+      const s = spotOf(inst), v = d.spots[inst];
+      s.track = v ? v.track : null; s.part = v ? v.part : 0; s.muted = v ? v.muted : false;
+    });
+  }
+  return t;
+}
+function tapSection(i) {
+  song.sel = i;
+  if (songOn()) { stopSong(); return playSong(); }
+  applyPreset(song.sections[i].spec.dec);
+  song.loaded = song.sections[i].id;
+  presetPending = false; hint = HINT1;
+  startTable();
+  say(`Section ${i + 1} sur la table`);
+}
+let dlWaiting = false, dlTimer = null;
+async function exportSong() {
+  if (song.busy) return;
+  if (!song.sections.length) return say('Le morceau est vide : ♥ Garder, puis « Mettre dans le mix »', 3500);
+  if (!window.Mp3Encoder) return say("L'export MP3 n'est pas encore là");
+  song.busy = 'export'; song.progress = 0;
+  try {
+    const r = await renderedSong();
+    const b = r.buffer;
+    song.busy = 'mp3'; song.progress = 0;
+    const bytes = await Mp3Encoder.encode([b.getChannelData(0), b.getChannelData(1)], b.sampleRate, 192, { onProgress: (f) => { song.progress = f; } });
+    deliver(bytes, 'remix-pinkasol.mp3', 'audio/mpeg');
+  } catch (e) {
+    console.error(e);
+    say("L'export n'a pas marché");
+  } finally { song.busy = ''; }
+}
+function deliver(bytes, name, type) {
+  const blob = new Blob([bytes], { type });
+  window.lastExport = blob;
+  if (window.parent === window) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    return say(`${name} enregistré (${(blob.size / 1e6).toFixed(1)} Mo)`, 3500);
+  }
+  dlWaiting = true; clearTimeout(dlTimer);
+  try { window.parent.postMessage({ tf: 'code-download', name, type, data: blob }, '*'); } catch (e) { dlWaiting = false; }
+  dlTimer = setTimeout(() => { if (dlWaiting) { dlWaiting = false; say("Le site ne sait pas encore enregistrer le fichier", 4000); } }, 2500);
+}
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || typeof d !== 'object' || d.tf !== 'code-download' || typeof d.ok !== 'boolean' || !dlWaiting) return;
+  dlWaiting = false; clearTimeout(dlTimer);
+  say(d.ok ? 'Le MP3 est prêt' : "L'enregistrement n'a pas marché", 3500);
+});
+
+const inRect = (r, x, y) => r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+function songScale() {
+  const T = L.track, total = songLength();
+  if (drag && drag.kind === 'resize') return drag.pps; // still while resizing
+  return Math.min(T.w / 60, T.w / Math.max(total, 1e-3)); // a minute fills the track
+}
+function drawSong() {
+  const T = L.track;
+  if (!T || !eng) return;
+  const t = followSong();
+  const has = song.sections.length > 0;
+  const b = buttons.songPlay;
+  fill(has ? PAPER : FADED); roughRect(b.x + 2, b.y + 4, b.w - 4, b.h - 8, 1500, 1);
+  fill(BLUE);
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  textStyle(BOLD); textSize(12); textAlign(LEFT, CENTER);
+  const word = song.busy === 'play' ? `${Math.round(song.progress * 100)} %` : 'MORCEAU';
+  const ix = cx - (textWidth(word) + 16) / 2;
+  if (songOn()) roughRect(ix, cy - 5, 10, 10, 1501, 0.4);
+  else roughShape([[ix, cy - 6], [ix + 10, cy], [ix, cy + 6]], 1502, 0.4);
+  text(word, ix + 16, cy);
+  const e = buttons.export;
+  fill(has ? PAPER : FADED); roughRect(e.x + 2, e.y + 4, e.w - 4, e.h - 8, 1510, 1);
+  const busyX = song.busy === 'export' || song.busy === 'mp3';
+  if (busyX) {
+    const f = song.busy === 'export' ? song.progress * 0.5 : 0.5 + song.progress * 0.5;
+    fill(ORANGE); rect(e.x + 4, e.y + e.h - 10, (e.w - 8) * f, 4);
+  }
+  fill(BLUE); textStyle(BOLD); textSize(12); textAlign(CENTER, CENTER);
+  text(busyX ? (song.busy === 'mp3' ? 'MP3…' : 'MIX…') : '⤓ MP3', e.x + e.w / 2, e.y + e.h / 2 - 1);
+  fill(255, 255, 255, 22); rect(T.x, T.y, T.w, T.h, 3);
+  song.rects = [];
+  if (!has) {
+    const f = fitLines('♥ Garder → Mettre dans le mix : votre morceau se construit ici', T.w - 16, 11);
+    fill(FADED); textSize(f.size); textAlign(CENTER, CENTER);
+    f.lines.forEach((l, i) => text(l, T.x + T.w / 2, T.y + T.h / 2 + (i - (f.lines.length - 1) / 2) * (f.size + 3)));
+    return;
+  }
+  const pps = songScale();
+  drawingContext.save();
+  drawingContext.beginPath(); drawingContext.rect(T.x - 4, T.y - 8, T.w + 8, T.h + 16); drawingContext.clip();
+  let x = T.x;
+  song.sections.forEach((sec, i) => {
+    const w = secDur(sec) * pps;
+    song.rects.push({ i, x, w });
+    x += w;
+  });
+  const moving = drag && drag.kind === 'sec' && drag.moved ? drag : null;
+  song.rects.forEach((r) => {
+    if (moving && r.i === moving.i) { fill(255, 255, 255, 40); rect(r.x, T.y, r.w - 3, T.h, 3); return; }
+    drawSection(song.sections[r.i], r.x, r.w, r.i);
+  });
+  if (moving) { // where it would go, and the section under the finger
+    const to = dropIndex(moving.x, moving.i);
+    const rest = song.rects.filter((r) => r.i !== moving.i);
+  const at = to < rest.length ? rest[to].x : rest.length ? rest[rest.length - 1].x + rest[rest.length - 1].w : T.x;
+    const r = song.rects[moving.i];
+    fill(ORANGE); rect(at - 3, T.y - 4, 4, T.h + 8, 2);
+    drawSection(song.sections[moving.i], moving.x - moving.offx, r.w, moving.i, true);
+  }
+  if (t != null) {
+    const px = T.x + t * pps;
+    if (px <= T.x + T.w) { fill(ORANGE); rect(px - 1.5, T.y - 5, 3, T.h + 10, 1); }
+  }
+  drawingContext.restore();
+  song.del = null;
+  const sr = song.rects[song.sel];
+  if (sr && !songOn() && !moving && sr.w >= 40 && sr.x + sr.w <= T.x + T.w + 4) {
+    song.del = { x: sr.x + sr.w - 14, y: T.y + 9 };
+    fill(ORANGE); roughEllipse(song.del.x, song.del.y, 8, 8, 1520, 0.5);
+    stroke(PAPER); strokeWeight(2); strokeCap(ROUND);
+    line(song.del.x - 3, song.del.y - 3, song.del.x + 3, song.del.y + 3); line(song.del.x + 3, song.del.y - 3, song.del.x - 3, song.del.y + 3);
+    noStroke();
+  }
+  drawUndo(T);
+}
+function drawUndo(T) {
+  song.undoBtn = null;
+  if (!song.undo || millis() > song.undo.until) { song.undo = null; return; }
+  const w = 92, h = Math.min(36, T.h - 6);
+  const r = song.undoBtn = { x: T.x + T.w - w - 3, y: T.y + (T.h - h) / 2, w, h };
+  fill(ORANGE); roughRect(r.x, r.y, r.w, r.h, 1530, 1);
+  fill(PAPER); textStyle(BOLD); textSize(12); textAlign(CENTER, CENTER);
+  text('↶ ANNULER', r.x + r.w / 2, r.y + r.h / 2);
+}
+function drawSection(sec, x, w, i, lifted) {
+  const T = L.track, y = T.y, h = T.h, ww = Math.max(4, w - 3);
+  const sel = i === song.sel;
+  if (lifted) { fill(0, 0, 0, 50); rect(x + 3, y + 4, ww, h, 3); }
+  if (sel) { fill(ORANGE); roughRect(x - 2, y - 2, ww + 4, h + 4, 1600 + sec.id, 1); }
+  fill(i % 2 ? '#dfe7f6' : PAPER); roughRect(x, y, ww, h, 1610 + sec.id, 1);
+  const lw = w / sec.loops;
+  if (lw >= 5) {
+    stroke(DIM); strokeWeight(1);
+    for (let k = 1; k < sec.loops; k++) line(x + k * lw, y + 5, x + k * lw, y + h - 5);
+    noStroke();
+  }
+  const its = INSTS.map((inst) => sec.spec.dec.spots[inst]).filter((v) => v && !v.muted);
+  const d = Math.min(20, h * 0.38), n = its.length;
+  const left = 4;
+  const room = ww - left - (sel && ww >= 40 ? 28 : 10); // room for the ✕
+  if (room >= d * 0.6) {
+    const step = n > 1 ? Math.min(d + 3, (room - d) / (n - 1)) : 0;
+    its.forEach((v, k) => {
+      const c = cardById(v.track);
+      const bx = x + left + d / 2 + k * step, by = y + 5 + d / 2;
+      fill(PAPER); stroke(BLUE); strokeWeight(1.2); ellipse(bx, by, d + 2); noStroke();
+      motif(c.i, bx, by, d * 0.3, 700 + c.i * 17);
+    });
+  }
+  fill(BLUE); textStyle(BOLD); textAlign(LEFT, BOTTOM); textSize(11);
+  const lab = `×${sec.loops}`;
+  if (textWidth(lab) + 14 <= ww) text(lab, x + 5, y + h - 3);
+  stroke(BLUE); strokeWeight(1.5);
+  const gx = x + ww - 5;
+  if (ww >= 14) { line(gx, y + h * 0.55, gx, y + h - 7); line(gx - 3, y + h * 0.55, gx - 3, y + h - 7); }
+  noStroke();
+}
+function dropIndex(x, skip) {
+  const others = song.rects.filter((r) => r.i !== skip);
+  const k = others.findIndex((r) => x < r.x + r.w / 2);
+  return k < 0 ? others.length : k;
+}
+function songDown(x, y) {
+  const T = L.track;
+  if (!T || !eng) return null;
+  if (inRect(song.undoBtn, x, y)) return { kind: 'undo' };
+  if (song.del && Math.hypot(x - song.del.x, y - song.del.y) <= 12) return { kind: 'secdel', i: song.sel };
+  if (y < T.y - 6 || y > T.y + T.h + 6) return null;
+  const pps = songScale();
+  let edge = null;
+  song.rects.forEach((r) => { if (Math.abs(x - (r.x + r.w - 3)) <= 12 && (!edge || Math.abs(x - (r.x + r.w)) < Math.abs(x - (edge.x + edge.w)))) edge = r; });
+  if (edge && y >= T.y + T.h * 0.3) {
+    const sec = song.sections[edge.i];
+    return { kind: 'resize', i: edge.i, sec, x0: x, loops0: sec.loops, pps, unitPx: sec.plan.unit * pps };
+  }
+  const r = song.rects.find((q) => x >= q.x && x <= q.x + q.w);
+  if (r) return { kind: 'sec', i: r.i, sx: x, x, moved: false, offx: x - r.x };
+  return null;
+}
+function songMove(x) {
+  const d = drag;
+  if (d.kind === 'resize') {
+    const n = Math.min(LOOPS_MAX, Math.max(1, Math.round(d.loops0 + (x - d.x0) / d.unitPx)));
+    if (n !== d.sec.loops) { setLoops(d.sec, n); say(`Section ${d.i + 1} : ${n} boucle${n > 1 ? 's' : ''}`, 1200); }
+    return;
+  }
+  d.x = x;
+  if (!d.moved && Math.abs(x - d.sx) > 8) { d.moved = true; song.sel = d.i; }
+}
+function songUp(d) {
+  if (d.kind === 'secdel') return removeSection(d.i);
+  if (d.kind === 'undo') return undoRemove();
+  if (d.kind === 'resize') return;
+  if (!d.moved) return tapSection(d.i);
+  moveSection(d.i, dropIndex(d.x, d.i));
+}
+
 function setup() {
   pixelDensity(Math.min(2, displayDensity()));
   const c = createCanvas(windowWidth, windowHeight);
   c.elt.addEventListener('pointerdown', down);
   c.elt.addEventListener('pointermove', move);
   c.elt.addEventListener('pointerup', up);
-  c.elt.addEventListener('pointercancel', up);
+  c.elt.addEventListener('pointercancel', () => { drag = null; });
   c.elt.addEventListener('contextmenu', (e) => e.preventDefault());
   $('keep-share').addEventListener('click', shareKeep);
+  $('keep-add').addEventListener('click', () => { if (addSection()) closeKeep(); });
+  $('keep-replace').addEventListener('click', () => { if (replaceSection(song.sel)) closeKeep(); });
   $('keep-close').addEventListener('click', closeKeep);
-  // Space: play / stop (no page scroll, no auto-repeat; not while the panel is open)
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' && e.key !== ' ') return;
     if (keepOpen()) return;
@@ -1729,6 +2310,8 @@ function setup() {
     loadPresetFromHash();
   }).catch((err) => { loadError = String(err); console.error(err); });
   window.spots = spots;
+  window.song = song;
+  window.songApi = { addSection, replaceSection, removeSection, moveSection, setLoops, playSong, stopSong, exportSong, renderedSong, tapSection, songLength, secDur };
   window.table = { encodePreset, decodePreset, applyPreset, openKeep, presetLink, stepPart, get presetPending() { return presetPending; }, toggleAlign, get sliders() { return !!L.sliders; }, get compact() { return !!L.compact; }, get issues() { return compactIssues; }, singleSong, tapToken, get running() { return running; }, get tempoOn() { return tempoOn; }, get keyOn() { return keyOn; }, toggleKey, synthShift, wholeTrack, choosePart, randomTable, rollTable, mainButton, offered, plays, toggleTempo, rowSpotAt };
   layout();
 }
@@ -1780,7 +2363,6 @@ function drawHint() {
   textSize(hs);
   while (textWidth(h) > width - 24 && hs > 12) { hs -= 0.5; textSize(hs); }
   if (textWidth(h) <= width - 24) return text(h, width / 2, hintY);
-  // two lines, cut at the separator nearest the middle (else a space)
   const seps = [...h.matchAll(/ · | : | /g)].map((m) => m.index);
   const mid = h.length / 2;
   const at = seps.sort((a, b) => Math.abs(a - mid) - Math.abs(b - mid))[0] ?? Math.floor(mid);
@@ -1807,9 +2389,6 @@ function drawButtons() {
   fill(ORANGE);
   star(b.x + b.r + 4, b.y - b.r + 2, 8 * (1 + beat * 0.5), 91);
   drawTempoSwitch();
-  // "Au hasard": the Pinkasol logo, the cover's tree-face with its eyes and
-  // orange star, cut out of the cover (img/cover-medium.webp: in the tile,
-  // the cover from the site's own media library). Pops and turns when pressed
   const d = buttons.dice;
   if (!d) return drawKeepButton();
   const dhot = !drag && dist((mouseX / U), (mouseY / U), d.x, d.y) < d.r + 4;
@@ -1835,7 +2414,6 @@ function drawButtons() {
     pts.forEach(([x, y], i) => (i ? ctx2.lineTo(x * 0.9, y * 0.9) : ctx2.moveTo(x * 0.9, y * 0.9)));
     ctx2.closePath();
     ctx2.clip();
-    // the face: the star and the two eyes (above the PICASOL letters)
     const w = COVER.naturalWidth, h = COVER.naturalHeight;
     ctx2.drawImage(COVER, w * 0.22, h * 0.03, w * 0.5, h * 0.48, -S * 0.45, -S * 0.45, S * 0.9, S * 0.9);
     ctx2.restore();
@@ -1874,7 +2452,6 @@ function drawSwitch(t, on, seed, l1, onLong, onShort, offLabel = 'LIBRE') {
     text(l1 + ' ' + l2, px - 8, t.y + t.h / 2);
   }
 }
-// The key note on the synth's tag: "−1 ½ TON", and the keys when they fit
 function keyNote(s) {
   if (s.inst !== 'synth' || !keyOn) return '';
   const n = synthShift();
@@ -1883,7 +2460,6 @@ function keyNote(s) {
   return `${sign}${Math.abs(n)} ½ TON${Math.abs(n) > 1 ? 'S' : ''}`;
 }
 
-// The tempo note on a tag: "136 → 96" when stretched, "13/4" when it can't follow
 function tempoNote(s) {
   if (!tempoOn || !s.voice || !s.voice.ready) return '';
   const clock = eng.clock, tr = eng.byId[s.track];
@@ -1893,36 +2469,23 @@ function tempoNote(s) {
   return '';
 }
 
-// The cover's orange star, a few around each instrument (unit r: x, y,
-// size). Playing: they beat with the clock and swell with the sound; empty
-// or muted: faint
-// ---------- the cats (one per instrument, playing it) ----------
-// Hand-cut cats after the band's covers (not copies): the pianist is black
-// with a white face mask, the drummer tall and pale blue, the synth player
-// paper-white, the bassist mid-blue. Body and tail behind the instrument,
-// head, arms, paws and the stick in front. Units: the instrument's r
 const CAT_DARK = '#0d1733';
-// Fat cats on the drums and the synth, regular cats on the piano and the
-// bass (owner, 2026-11-22)
 const CATS = {
   piano: { fur: CAT_DARK, cut: PAPER, line: PAPER, mask: true, head: [0.02, -0.96], body: [0, -0.42, 0.38, 0.6], hr: 0.26 },
   drums: { fur: '#a9c1ee', cut: BLUE, line: null, head: [0.04, -0.98], body: [0, -0.44, 0.54, 0.58], hr: 0.29 },
   synth: { fur: PAPER, cut: BLUE, line: null, head: [-0.14, -0.82], body: [-0.14, -0.3, 0.53, 0.5], hr: 0.29 },
   bass: { fur: '#5b7ecb', cut: PAPER, line: PAPER, head: [-0.42, -0.86], body: [-0.36, -0.24, 0.34, 0.62], hr: 0.26 },
 };
-// What the cat does now: 'sleep' (no song), 'muted' (paws on its ears),
-// 'play', or 'idle' (a song, the table stopped)
 function catMode(s) {
   if (!s.track) return 'sleep';
   if (s.muted) return 'muted';
-  return running && s.voice ? 'play' : 'idle';
+  return (running && s.voice) || songOn() ? 'play' : 'idle';
 }
 function catPen(c, r) {
   if (c.line) { stroke(c.line); strokeWeight(Math.max(0.8, r * 0.018)); } else noStroke();
   fill(c.fur);
 }
 function limb(c, r, x1, y1, x2, y2) { // an arm: a thick stroke and a paw
-  // always outlined (cobalt on the light cats): an arm reads over its own fur
   const w = Math.max(2.2, r * 0.1), edge = c.line || BLUE;
   stroke(edge); strokeWeight(w + Math.max(1.6, r * 0.036)); line(x1 * r, y1 * r, x2 * r, y2 * r);
   stroke(c.fur); strokeWeight(w); line(x1 * r, y1 * r, x2 * r, y2 * r);
@@ -1942,7 +2505,6 @@ function drawCat(s, r, layer) {
   push();
   translate(sway * r, 0);
   if (layer === 'back') {
-    // the tail: a slow swish asleep, livelier when playing
     const speed = mode === 'play' ? 0.12 : 0.03;
     const sw = Math.sin(t * speed + s.i) * (mode === 'play' ? 0.25 : 0.15);
     const [bx, by, brx, bry] = c.body;
@@ -1959,7 +2521,6 @@ function drawCat(s, r, layer) {
     pop();
     return;
   }
-  // front: arms and paws (what each cat does), then the head
   const [hx0, hy0] = c.head;
   let hx = hx0, hy = hy0 * (c.tall || 1), tilt = 0;
   if (mode === 'play') {
@@ -2011,7 +2572,6 @@ function drawCatHead(s, c, r, hx, hy, tilt, mode, lv) {
   push();
   translate(hx * r, hy * r);
   rotate(tilt);
-  // ears (twitching with the music)
   const tw = mode === 'play' ? lv * 0.12 * Math.sin(t * 0.4 + s.i) : 0;
   catPen(c, r);
   [-1, 1].forEach((k) => {
@@ -2022,7 +2582,6 @@ function drawCatHead(s, c, r, hx, hy, tilt, mode, lv) {
   fill(c.cut);
   [-1, 1].forEach((k) => triangle(k * hr * 0.36, -hr * 0.62, k * hr * 0.76, -hr * 1.18, k * hr * 0.8, -hr * 0.42));
   if (c.mask) { fill(PAPER); roughEllipse(0, hr * 0.32, hr * 0.66, hr * 0.5, 1220, Math.max(0.4, hr * 0.03)); }
-  // eyes: closed asleep, squeezed when muted, wide on loud bits; a blink now and then
   const blink = (t + s.i * 53) % 230 < 6;
   const open = mode === 'sleep' || blink ? 0 : mode === 'muted' ? 0.12 : Math.min(1.25, 0.6 + lv * 0.9);
   const eyeC = dark ? PAPER : BLUE, pupil = dark ? CAT_DARK : PAPER;
@@ -2040,13 +2599,10 @@ function drawCatHead(s, c, r, hx, hy, tilt, mode, lv) {
       ellipse(ex + k * hr * 0.03, ey, hr * 0.09, hr * 0.26 * open);
     }
   });
-  // the nose: the one orange cut
   fill(ORANGE);
   triangle(-hr * 0.09, hr * 0.2, hr * 0.09, hr * 0.2, 0, hr * 0.32);
-  // singing now and then, on loud bits (like the first album's cat)
   const sing = mode === 'play' && lv > 0.3 && Math.sin(t * 0.045 + s.i * 2) > 0.75;
   if (sing) { fill(c.mask ? CAT_DARK : dark ? PAPER : BLUE); ellipse(0, hr * 0.5, hr * 0.24, hr * 0.28); }
-  // whiskers
   if (hr >= 7) {
     stroke(dark ? PAPER : BLUE); strokeWeight(Math.max(0.6, hr * 0.04));
     const wt = mode === 'play' ? Math.sin(t * 0.3 + s.i) * lv * hr * 0.1 : 0;
@@ -2055,7 +2611,6 @@ function drawCatHead(s, c, r, hx, hy, tilt, mode, lv) {
     noStroke();
   }
   pop();
-  // asleep: a little z rising
   if (mode === 'sleep') {
     const zt = (frameCount * 0.01 + s.i * 0.3) % 1;
     fill(PAPER); drawingContext.globalAlpha = 0.7 * (1 - zt);
@@ -2087,10 +2642,6 @@ function instrumentStars(s, r, on, lv) {
   drawingContext.globalAlpha = 1;
 }
 
-// ---------- volume sliders (one per instrument) ----------
-// A vertical groove at the spot's right edge, above the tag; orange up to
-// the paper knob; a tick at 1 (the default). Drag the knob, tap the groove
-// to jump, double-tap to reset
 function sliderOf(s, area = s.area) {
   const x = s.cx + s.w / 2 - 16;
   const y0 = s.cy - s.h / 2 + 12, y1 = s.cy - s.h / 2 + area - 4;
@@ -2104,7 +2655,6 @@ function drawSlider(s, area) {
   fill(s.muted ? FADED : PAPER);
   roughRect(g.x - 4, g.y0, 8, g.y1 - g.y0, 970 + s.i * 7, 0.8);
   if (!s.muted) { fill(ORANGE); roughRect(g.x - 3, g.ky, 6, g.y1 - g.ky, 980 + s.i * 7, 0.6); }
-  // the default: a little tick
   const dy = g.y1 - (1 / VOL_MAX) * (g.y1 - g.y0);
   fill(PAPER); rect(g.x - 9, dy - 1, 5, 2); rect(g.x + 4, dy - 1, 5, 2);
   const hot = drag && drag.kind === 'slider' && drag.s === s;
@@ -2133,11 +2683,10 @@ function setVol(s, y) {
 function drawSpot(s) {
   const tagH = Math.max(12, Math.min(17, s.w * 0.07)) * 1.9;
   const area = s.h - tagH - 14; // above the tag (and its tempo note)
-  // the instrument (and its stars) left of the volume slider
   const sx = L.sliders ? 14 : 0; // room for the slider on the right
   const r = Math.min((s.w / 2 - (L.sliders ? 26 : 6)) / 1.1, area * 0.42);
-  const on = !!(s.track && running);
-  const lv = on && s.voice && s.voice.ready ? s.voice.level() : 0;
+  const on = !!(s.track && (running || songOn()));
+  const lv = songOn() ? (s.muted ? 0 : song.level) : on && s.voice && s.voice.ready ? s.voice.level() : 0;
   s.pulse = lerp(s.pulse, lv, 0.35);
   s.shake *= 0.88;
   const hovered = drag && drag.moved && spotAt(drag.x, drag.y) === s;
@@ -2205,8 +2754,6 @@ function drawSpot(s) {
   }
 }
 
-// The parts of each track on the table, numbered in song order, where they
-// are in the song. Parts not offered: faint ticks
 function drawStrip() {
   chips.length = 0;
   rowBtns.length = 0;
@@ -2222,25 +2769,19 @@ function drawStrip() {
     lineY += line.h;
   });
 }
-// A row of the strip: one instrument, its song's parts. Greyed when empty
-// or muted; a card dropped on it goes to the instrument
 function drawRow(row, X0, X1, top, h) {
   const s = row.s, id = s.track;
   rowRects.push({ s, x: X0, y: top, w: X1 - X0, h });
   const ly = top + h / 2 + (row.stagger ? 0 : 8); // the song's line
   const my = row.stagger ? ly : ly - 8;
   const narrow = L.labelW < 60;
-  // a card dragged over it: orange when the instrument takes it
   if (drag && drag.moved && drag.card && rowSpotAt(drag.x, drag.y) === s) {
     fill(accepts(s, drag.card.id) ? ORANGE : 'rgba(253,253,253,0.25)');
     roughRect(X0 - 4, top + 1, X1 - X0 + 8, h - 2, 1350 + s.i, 1.5);
     fill(BLUE); roughRect(X0 - 1, top + 4, X1 - X0 + 2, h - 8, 1360 + s.i, 1.5);
   }
-  // greyed (empty or muted): paper at GREY_A over the blue is exactly DIM,
-  // the grey of a silent loop: one grey for "not heard"
   const grey = !id || s.muted;
   if (grey) drawingContext.globalAlpha = GREY_A;
-  // label: the instrument's icon, then the song's title
   instIcon(s.inst, X0 + 16, my, 16);
   const c = id ? cardById(id) : null;
   if (!narrow) {
@@ -2258,7 +2799,6 @@ function drawRow(row, X0, X1, top, h) {
     drawingContext.globalAlpha = 1;
     return;
   }
-  // mute / unmute (never greyed: it brings the row back)
   drawingContext.globalAlpha = 1;
   const bx = X1 - MIN_TOUCH / 2;
   fill(s.muted ? ORANGE : PAPER);
@@ -2271,7 +2811,6 @@ function drawRow(row, X0, X1, top, h) {
   const dur = Math.max(...parts.map((p) => p.end)) * 1.03;
   const sx = (tm) => x0 + (tm / dur) * (x1 - x0);
   fill(FADED); rect(x0, ly - 1, x1 - x0, 2);
-  // the parts: chips, near their place, never closer than a finger
   const cw = 40, pitch = MIN_TOUCH + 2;
   const place = (ks) => {
     const xs = ks.map((k) => Math.min(Math.max((sx(parts[k].start) + sx(parts[k].end)) / 2, x0 + cw / 2), x1 - cw / 2));
@@ -2284,7 +2823,6 @@ function drawRow(row, X0, X1, top, h) {
     return xs;
   };
   const lanes = row.stagger ? [ok.filter((_, i) => i % 2 === 0), ok.filter((_, i) => i % 2 === 1)] : [ok];
-  // its own voice only: another instrument on the song may play another part
   const voice = s.voice && s.voice.ready && s.voice.piece.part === cur ? s.voice : null;
   lanes.forEach((ks, lane) => {
     const xs = place(ks);
@@ -2301,13 +2839,10 @@ function drawRow(row, X0, X1, top, h) {
       roughRect(xs[i] - cw / 2, cy - 13, cw, 26, 800 + k * 5 + c.i + s.i * 50, 1);
       fill(BLUE); textAlign(CENTER, CENTER); textSize(14);
       text(String(k + 1), xs[i], cy - 1);
-      // the touch target: 44 × 44 around the chip, away from the line
       chips.push({ s, id, k, x: xs[i] - MIN_TOUCH / 2, y: up ? cy + 13 - MIN_TOUCH : cy - 13, w: MIN_TOUCH, h: MIN_TOUCH });
       if (isCur && voice && running) {
         const pos = voice.position();
         if (pos != null) {
-          // the loop as played: stretched to the drums' tempo it is longer
-          // than p.loop_end (loopLen, in the buffer's seconds)
           const f = Math.min(1, Math.max(0, pos / (voice.loopLen / voice.rate)));
           fill(PAPER); rect(a + (b - a) * f - 1, ly - 6, 3, 12);
         }
@@ -2318,8 +2853,6 @@ function drawRow(row, X0, X1, top, h) {
 }
 const rowSpotAt = (x, y) => rowRects.find((r) => x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h)?.s || null;
 
-// An instrument's icon: a round paper badge, a bold blue glyph (the strip's
-// rows; the big drawings don't read at this size)
 function instIcon(inst, x, y, r) {
   fill(PAPER); roughEllipse(x, y, r, r, 1370 + INSTS.indexOf(inst) * 7, 0.7);
   const u = r / 16; // drawn for r = 16
@@ -2350,7 +2883,6 @@ function instIcon(inst, x, y, r) {
   pop();
 }
 
-// A loudspeaker, crossed out when muted (blue on a paper button)
 function speakerIcon(x, y, muted) {
   fill(BLUE); noStroke();
   rect(x - 7, y - 3, 4, 6);
@@ -2380,7 +2912,6 @@ function drawCard(c, x, y, w, h, rot, lifted) {
   pop();
 }
 
-// ---------- pointer (mouse and touch) ----------
 function pos(e) {
   const r = e.target.getBoundingClientRect();
   return { x: (e.clientX - r.left) / U, y: (e.clientY - r.top) / U };
@@ -2400,13 +2931,11 @@ const onButton = (b, x, y) => dist(x, y, b.x, b.y) <= Math.max(b.r + 6, MIN_TOUC
 
 function down(e) {
   if (!eng) return;
-  // The tap that started the tile (on the site's still) may arrive here as
-  // a late click once the frame is in place: ignore the first half second,
-  // or it would replace a loaded combination
   if (millis() < 500) return;
   const { x, y } = pos(e);
   if (!started) { started = true; hint = HINT1; }
   eng.unlock();
+  if (songOn() && buttons.keep && y < buttons.keep.y - 4) { stopSong(); say('Morceau arrêté : à vous la table'); }
   if (onButton(buttons.play, x, y)) { drag = { kind: 'play' }; return; }
   if (buttons.dice && onButton(buttons.dice, x, y)) { drag = { kind: 'dice' }; return; }
   const rs = buttons.reset;
@@ -2428,6 +2957,10 @@ function down(e) {
   }
   const kp = buttons.keep;
   if (kp && x >= kp.x && x <= kp.x + kp.w && y >= kp.y && y <= kp.y + kp.h) { drag = { kind: 'keep' }; return; }
+  if (inRect(buttons.songPlay, x, y)) { drag = { kind: 'songplay' }; return; }
+  if (inRect(buttons.export, x, y)) { drag = { kind: 'export' }; return; }
+  const sd = songDown(x, y);
+  if (sd) { drag = sd; e.target.setPointerCapture(e.pointerId); return; }
   if (L.compact) { // the ‹ › under an instrument
     for (const s of spots) {
       if (!s.track || !s.arrows) continue;
@@ -2477,6 +3010,7 @@ function move(e) {
     return setKnob(drag.k, drag.v0 + ((drag.y0 - y) + (x - drag.x0)) / 140);
   }
   if (drag && drag.kind === 'slider') return setVol(drag.s, pos(e).y);
+  if (drag && (drag.kind === 'resize' || drag.kind === 'sec')) return songMove(pos(e).x);
   if (!drag || !drag.card) return;
   const { x, y } = pos(e);
   drag.x = x; drag.y = y;
@@ -2493,6 +3027,9 @@ function up(e) {
   if (d.kind === 'slider') return;
   if (d.kind === 'play') return mainButton();
   if (d.kind === 'keep') return openKeep();
+  if (d.kind === 'songplay') return playSong();
+  if (d.kind === 'export') return exportSong();
+  if (d.kind === 'resize' || d.kind === 'sec' || d.kind === 'secdel' || d.kind === 'undo') return songUp(d);
   if (d.kind === 'arrow') return stepPart(d.s, d.dir);
   if (d.kind === 'dice') { hatPop = millis(); return randomTable(); }
   if (d.kind === 'tempo') return toggleAlign();
@@ -2500,7 +3037,6 @@ function up(e) {
   if (d.kind === 'mute') return toggle(d.s);
   if (d.kind === 'reset') return resetFx();
   if (d.kind === 'knob') {
-    // the tempo: the table restarts at its new speed when the knob is let go
     if (d.k.name === 'tempo' && running && knobPos(d.k) !== d.v0) { settleTempo(); say(d.k.onLabel()); }
     return;
   }
