@@ -1701,7 +1701,7 @@ function pitchKnob(inst) {
   const area = s.h - lh - (L.inline ? 0 : L.arrowsH || ARROWS_H) - 4;
   const R = Math.min(s.w * 0.42, area * 0.42), cy = top + area - 0.86 * R;
   const r = L.inline || R < 50 ? 11 : 14;
-  const x = Math.min(s.cx + s.w / 2 - r - 6, s.cx + R * 0.95);
+  const x = Math.min(s.cx + s.w / 2 - r - 6, s.cx + R * 0.6);
   return { inst, x, y: Math.max(top + r + 6, cy - R * 1.45), r };
 }
 function drawPitchKnobs() {
