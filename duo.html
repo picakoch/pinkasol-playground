@@ -1235,10 +1235,29 @@ async function playSong() {
   if (!r || songKey() !== key) return; // changed meanwhile
   stopTable();
   const from = song.sel >= 0 && song.sel < r.marks.length ? r.marks[song.sel].t0 : 0;
-  const pl = eng.playBuffer(r.buffer, from);
+  startSongAt(r, from);
+  say('Le morceau en boucle · touchez la piste pour y aller', 3500);
+}
+// The song from `t` s, in a loop: at the end of the last loop, again from
+// the start (owner, 2026-12-18)
+function startSongAt(r, t, fadeIn = 0) {
+  const pl = eng.playBuffer(r.buffer, t, { loopEnd: r.length, fadeIn });
   song.player = pl; song.at = -1;
   pl.onended = () => { if (song.player === pl) song.player = null; };
-  say(song.sel > 0 ? `Le morceau, depuis la section ${song.sel + 1}` : 'Le morceau, du début');
+}
+// While it plays: go to the start of the loop under the finger (in time)
+function seekSong(x) {
+  const r = song.rendered;
+  if (!songOn() || !r || !L.track) return;
+  const t = (x - L.track.x) / songScale();
+  const i = r.marks.findIndex((m) => t >= m.t0 && t < m.t0 + m.dur);
+  if (i < 0) return;
+  const m = r.marks[i], unit = m.dur / song.sections[i].loops;
+  const to = m.t0 + Math.min(song.sections[i].loops - 1, Math.max(0, Math.floor((t - m.t0) / unit))) * unit;
+  if (song.seekTo === to) return;
+  song.seekTo = to;
+  song.player.stop(0.03);
+  startSongAt(r, to, 0.01);
 }
 function stopSong() {
   if (song.player) song.player.stop();
@@ -1266,7 +1285,7 @@ function tapSection(i) {
   song.sel = i;
   if (songOn()) { stopSong(); return playSong(); }
   applyPreset(song.sections[i].spec.dec);
-    presetPending = false; hint = HINT1;
+  presetPending = false; hint = HINT1;
   startTable();
   say(`Section ${i + 1} sur la table`);
 }
@@ -1458,6 +1477,7 @@ function songDown(x, y) {
   if (inRect(song.undoBtn, x, y)) return { kind: 'undo' };
   if (song.del && Math.hypot(x - song.del.x, y - song.del.y) <= 12) return { kind: 'secdel', i: song.sel };
   if (y < T.y - 6 || y > T.y + T.h + 6) return null;
+  if (songOn()) { song.seekTo = null; seekSong(x); return { kind: 'seek' }; }
   const pps = songScale();
   // the edge first (12 px each side of it), the nearest one
   let edge = null;
@@ -2270,6 +2290,7 @@ function move(e) {
     return setKnob(drag.k, drag.v0 + ((drag.y0 - y) + (x - drag.x0)) / 140);
   }
   if (drag && drag.kind === 'slider') return setVol(drag.s, pos(e).y);
+  if (drag && drag.kind === 'seek') return seekSong(pos(e).x);
   if (drag && (drag.kind === 'resize' || drag.kind === 'sec')) return songMove(pos(e).x);
   if (!drag || !drag.card) return;
   const { x, y } = pos(e);
@@ -2289,6 +2310,7 @@ function up(e) {
   if (d.kind === 'keep') return keepTable();
   if (d.kind === 'songplay') return playSong();
   if (d.kind === 'export') return exportSong();
+  if (d.kind === 'seek') return;
   if (d.kind === 'resize' || d.kind === 'sec' || d.kind === 'secdel' || d.kind === 'undo') return songUp(d);
   if (d.kind === 'arrow') return stepPart(d.s, d.dir);
   if (d.kind === 'dice') { hatPop = millis(); return randomTable(); }
