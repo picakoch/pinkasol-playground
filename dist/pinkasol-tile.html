@@ -10,22 +10,6 @@
   #back { position: absolute; top: 12px; left: 12px; z-index: 2; color: #fdfdfd; text-decoration: none;
     font: 800 15px/1 "Avenir Next Condensed", "Arial Narrow", system-ui, sans-serif; letter-spacing: .08em; text-transform: uppercase; }
   #back:hover { color: #dc8d4e; }
-  /* the "Garder" panel: a sheet of paper over the table */
-  #keep { position: fixed; inset: 0; z-index: 5; display: flex; align-items: center; justify-content: center; background: rgba(23, 69, 150, .6); }
-  #keep[hidden] { display: none; }
-  #keep .paper { box-sizing: border-box; width: min(460px, calc(100vw - 20px)); max-height: calc(100vh - 20px); overflow: auto; background: #fdfdfd; color: #174596; padding: 18px 18px 16px;
-    clip-path: polygon(1% 2%, 30% 0, 62% 1.5%, 99% 0, 100% 35%, 98.5% 70%, 100% 99%, 64% 100%, 33% 98.5%, 0 100%, 1.5% 62%, 0 28%);
-    font: 700 15px/1.3 "Avenir Next Condensed", "Arial Narrow", system-ui, sans-serif; }
-  #keep h2 { margin: 0 0 8px; font-size: 20px; letter-spacing: .05em; }
-  #keep h2 span { color: #dc8d4e; }
-  #keep .mix { margin: 0 0 10px; font-weight: 600; }
-  #keep .code { margin: 0 0 10px; padding: 8px 10px; background: #e6edf9; font: 600 16px/1.35 ui-monospace, Menlo, Consolas, monospace; word-break: break-all;
-    user-select: all; -webkit-user-select: all; }
-  #keep .msg { margin: 0 0 10px; min-height: 1.3em; }
-  #keep .row { display: flex; gap: 10px; flex-wrap: wrap; }
-  #keep button { min-height: 44px; padding: 0 16px; border: 0; background: #174596; color: #fdfdfd; font: inherit; letter-spacing: .04em; cursor: pointer; }
-  #keep button.light { background: #7f97c7; }
-  #keep button[hidden] { display: none; }
 </style>
 <script>
 (function () {
@@ -926,16 +910,6 @@ const PINKASOL_MANIFEST = {"palette":{"blue":"#174596","paper":"#fdfdfd","orange
 </head>
 <body>
 
-<div id="keep" hidden>
-  <div class="paper" role="dialog" aria-label="Votre combinaison">
-    <h2><span>♥</span> VOTRE COMBINAISON</h2>
-    <p class="mix" id="keep-mix"></p>
-    <p class="code" id="keep-code"></p>
-    <p class="msg" id="keep-msg"></p>
-    <div class="row"><button id="keep-add" type="button">METTRE DANS LE MIX</button><button id="keep-replace" type="button" hidden></button></div>
-    <div class="row" style="margin-top:10px"><button id="keep-share" class="light" type="button">PARTAGER PAR E-MAIL</button><button id="keep-close" class="light" type="button">FERMER</button></div>
-  </div>
-</div>
 <script>
 const BLUE = '#174596', PAPER = '#fdfdfd', ORANGE = '#dc8d4e', FADED = '#7f97c7', DIM = '#b9c6e2';
 const GREY_A = 0.71; // PAPER at this alpha over BLUE ≈ DIM
@@ -1793,69 +1767,14 @@ function applyPreset(p) {
   layout();
   return true;
 }
-const DEFAULT_PAGE = 'https://picasol.fr/code/remix-pinkasol';
 function hashParams() {
   try { return new URLSearchParams((location.hash || '').replace(/^#/, '')); } catch (e) { return new URLSearchParams(); }
 }
-function pageUrl() {
-  const p = hashParams().get('page');
-  if (p && p.length <= 300 && !/[?#\s]/.test(p)) {
-    try {
-      const u = new URL(p);
-      if (u.protocol === 'https:' || (u.protocol === 'http:' && u.hostname === 'localhost')) return p;
-    } catch (e) { /* not an address */ }
-  }
-  return DEFAULT_PAGE;
-}
-const presetLink = () => `${pageUrl()}?preset=${encodePreset()}`;
 function loadPresetFromHash() {
   const code = hashParams().get('preset');
   return code ? applyPreset(decodePreset(code)) : false;
 }
-function mixLine() {
-  return INSTS.map((inst) => spotOf(inst)).filter((s) => s.track)
-    .map((s) => `${NAMES[s.inst].toLowerCase()} : ${eng.byId[s.track].title} ${s.part + 1}${s.muted ? ' (coupé)' : ''}`)
-    .join(' · ');
-}
-
-let shareWaiting = false, shareTimer = null;
 const $ = (id) => document.getElementById(id);
-function openKeep() {
-  if (!eng) return;
-  const link = presetLink();
-  $('keep-code').textContent = link;
-  $('keep-mix').textContent = mixLine() || 'Une table vide';
-  $('keep-msg').textContent = '';
-  $('keep').hidden = false;
-  window.lastPreset = encodePreset();
-  const rp = $('keep-replace');
-  const ls = song.sections[song.sel];
-  rp.hidden = !(ls && ls.id === song.loaded);
-  rp.textContent = `REMPLACER LA SECTION ${song.sel + 1}`;
-}
-function closeKeep() { $('keep').hidden = true; shareWaiting = false; clearTimeout(shareTimer); }
-function shareFallback() {
-  shareWaiting = false; clearTimeout(shareTimer);
-  $('keep-msg').textContent = 'Envoyez ce lien à picasol@picasol.fr';
-}
-function shareKeep() {
-  const code = encodePreset();
-  if (window.parent === window) return shareFallback(); // the playground: no site page around
-  shareWaiting = true;
-  $('keep-msg').textContent = 'Ouverture de votre messagerie…';
-  try {
-    window.parent.postMessage({ tf: 'code-share', preset: code, url: presetLink(), title: 'Remix Pinkasol !', text: mixLine() }, '*');
-  } catch (e) { return shareFallback(); }
-  shareTimer = setTimeout(() => { if (shareWaiting) shareFallback(); }, 1500);
-}
-window.addEventListener('message', (e) => {
-  const d = e.data;
-  if (!d || typeof d !== 'object' || d.tf !== 'code-share' || typeof d.ok !== 'boolean' || !shareWaiting) return;
-  shareWaiting = false; clearTimeout(shareTimer);
-  if (d.ok) $('keep-msg').textContent = 'Votre e-mail est prêt dans votre messagerie';
-  else shareFallback();
-});
-const keepOpen = () => !$('keep').hidden;
 
 const KA0 = Math.PI * 0.75, KA1 = Math.PI * 2.25;
 function drawKnobs() {
@@ -1932,7 +1851,9 @@ function drawKeepButton() {
   textStyle(BOLD); textSize(13); textAlign(CENTER, CENTER);
   const label = 'GARDER', hw = textWidth('♥ ');
   const x0 = k.x + k.w / 2 - textWidth('♥ ' + label) / 2;
-  fill(ORANGE); textAlign(LEFT, CENTER); text('♥', x0, k.y + k.h / 2 - 1 - (hot ? 1 : 0));
+  const since = (millis() - keepPop) / 1000, pop = since < 0.4 ? Math.sin(Math.PI * since / 0.4) : 0;
+  fill(ORANGE); textAlign(LEFT, CENTER); textSize(13 * (1 + pop * 0.6)); text('♥', x0 - pop * 3, k.y + k.h / 2 - 1 - (hot ? 1 : 0) - pop * 3);
+  textSize(13);
   fill(BLUE); text(label, x0 + hw, k.y + k.h / 2 - 1);
 }
 
@@ -1991,6 +1912,11 @@ function addSection(code = encodePreset()) {
   say(`Section ${song.sections.length} ajoutée au morceau`);
   return true;
 }
+function keepTable() {
+  if (!eng) return;
+  if (addSection()) { keepPop = millis(); presetPending = false; }
+}
+let keepPop = -1e9;
 function replaceSection(i, code = encodePreset()) {
   const old = song.sections[i], sec = old && sectionOf(code, old.loops);
   if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
@@ -2044,7 +1970,7 @@ async function renderedSong() {
 async function playSong() {
   if (song.busy) return;
   if (songOn()) { stopSong(); return say('Morceau arrêté'); }
-  if (!song.sections.length) return say('Le morceau est vide : ♥ Garder, puis « Mettre dans le mix »', 3500);
+  if (!song.sections.length) return say('Le morceau est vide : touchez ♥ Garder pour y mettre la table', 3500);
   const key = songKey();
   song.busy = 'play'; song.progress = 0;
   let r;
@@ -2080,15 +2006,14 @@ function tapSection(i) {
   song.sel = i;
   if (songOn()) { stopSong(); return playSong(); }
   applyPreset(song.sections[i].spec.dec);
-  song.loaded = song.sections[i].id;
-  presetPending = false; hint = HINT1;
+    presetPending = false; hint = HINT1;
   startTable();
   say(`Section ${i + 1} sur la table`);
 }
 let dlWaiting = false, dlTimer = null;
 async function exportSong() {
   if (song.busy) return;
-  if (!song.sections.length) return say('Le morceau est vide : ♥ Garder, puis « Mettre dans le mix »', 3500);
+  if (!song.sections.length) return say('Le morceau est vide : touchez ♥ Garder pour y mettre la table', 3500);
   if (!window.Mp3Encoder) return say("L'export MP3 n'est pas encore là");
   song.busy = 'export'; song.progress = 0;
   try {
@@ -2156,7 +2081,7 @@ function drawSong() {
   fill(255, 255, 255, 22); rect(T.x, T.y, T.w, T.h, 3);
   song.rects = [];
   if (!has) {
-    const f = fitLines('♥ Garder → Mettre dans le mix : votre morceau se construit ici', T.w - 16, 11);
+    const f = fitLines('♥ Garder : la table s’ajoute ici, votre morceau se construit', T.w - 16, 11);
     fill(FADED); textSize(f.size); textAlign(CENTER, CENTER);
     f.lines.forEach((l, i) => text(l, T.x + T.w / 2, T.y + T.h / 2 + (i - (f.lines.length - 1) / 2) * (f.size + 3)));
     return;
@@ -2289,13 +2214,8 @@ function setup() {
   c.elt.addEventListener('pointerup', up);
   c.elt.addEventListener('pointercancel', () => { drag = null; });
   c.elt.addEventListener('contextmenu', (e) => e.preventDefault());
-  $('keep-share').addEventListener('click', shareKeep);
-  $('keep-add').addEventListener('click', () => { if (addSection()) closeKeep(); });
-  $('keep-replace').addEventListener('click', () => { if (replaceSection(song.sel)) closeKeep(); });
-  $('keep-close').addEventListener('click', closeKeep);
   window.addEventListener('keydown', (e) => {
     if (e.code !== 'Space' && e.key !== ' ') return;
-    if (keepOpen()) return;
     e.preventDefault();
     if (!e.repeat) mainButton();
   });
@@ -2312,7 +2232,7 @@ function setup() {
   window.spots = spots;
   window.song = song;
   window.songApi = { addSection, replaceSection, removeSection, moveSection, setLoops, playSong, stopSong, exportSong, renderedSong, tapSection, songLength, secDur };
-  window.table = { encodePreset, decodePreset, applyPreset, openKeep, presetLink, stepPart, get presetPending() { return presetPending; }, toggleAlign, get sliders() { return !!L.sliders; }, get compact() { return !!L.compact; }, get issues() { return compactIssues; }, singleSong, tapToken, get running() { return running; }, get tempoOn() { return tempoOn; }, get keyOn() { return keyOn; }, toggleKey, synthShift, wholeTrack, choosePart, randomTable, rollTable, mainButton, offered, plays, toggleTempo, rowSpotAt };
+  window.table = { encodePreset, decodePreset, applyPreset, keep: keepTable, stepPart, get presetPending() { return presetPending; }, toggleAlign, get sliders() { return !!L.sliders; }, get compact() { return !!L.compact; }, get issues() { return compactIssues; }, singleSong, tapToken, get running() { return running; }, get tempoOn() { return tempoOn; }, get keyOn() { return keyOn; }, toggleKey, synthShift, wholeTrack, choosePart, randomTable, rollTable, mainButton, offered, plays, toggleTempo, rowSpotAt };
   layout();
 }
 function windowResized() { resizeCanvas(windowWidth, windowHeight); layout(); }
@@ -3026,7 +2946,7 @@ function up(e) {
   drag = null;
   if (d.kind === 'slider') return;
   if (d.kind === 'play') return mainButton();
-  if (d.kind === 'keep') return openKeep();
+  if (d.kind === 'keep') return keepTable();
   if (d.kind === 'songplay') return playSong();
   if (d.kind === 'export') return exportSong();
   if (d.kind === 'resize' || d.kind === 'sec' || d.kind === 'secdel' || d.kind === 'undo') return songUp(d);
