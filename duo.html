@@ -52,6 +52,8 @@ let running = false, opSeq = 0, tempoOn = true, keyOn = true;
 // each (owner, 2026-12-18): added to the key matching's shift
 const PITCH_MAX = 6, PITCHED = ['synth', 'bass'], PITCH_LETTER = { synth: 's', bass: 'b' };
 const pitch = { synth: 0, bass: 0 };
+// the pitch the playing voices were made with (the rest: live, the bus)
+const baked = { synth: 0, bass: 0 };
 let hint = HINT0, hintUntil = 0, tempHint = '';
 const VOL_MAX = 1.2;
 // An instrument's spot by name (never by position: the order can change)
@@ -272,7 +274,9 @@ function pieceFor(s) {
   const pt = eng.part(s.track, s.part);
   const p = pt ? pt[s.inst] : null;
   const n = (s.inst === 'synth' ? synthShift() : 0) + (pitch[s.inst] || 0);
-  return p && n ? { ...p, semitones: n } : p;
+  // the synth and the bass on their own path (their PITCH knob's live shift)
+  const bus = PITCHED.includes(s.inst) ? eng.bus(s.inst) : null;
+  return p && (n || bus) ? { ...p, ...(n ? { semitones: n } : {}), ...(bus ? { bus } : {}) } : p;
 }
 // The key switch: the synth (only it) moved to the piano's key, in semitones
 function synthShift() {
@@ -307,6 +311,7 @@ const setPart = (id, k) => spots.forEach((s) => { if (s.track === id) s.part = k
 // 30 ms); else on the next bar of the running clock
 async function launch(list, extra = [], now = false) {
   const id = ++opSeq;
+  const bakedNow = { ...pitch };
   stopSong();
   if (presetPending) { presetPending = false; hint = HINT1; }
   // the drums first: with the tempo switch on, the first piece leads
@@ -318,6 +323,13 @@ async function launch(list, extra = [], now = false) {
   list.forEach((s) => { s.voice = null; });
   let vs;
   try { vs = await eng.playTogether(pieces, { immediate: now }, olds); } catch (e) { console.error(e); return; }
+  // the new voices carry their pitch: from their start, only what the knob
+  // moved since stays live
+  owners.forEach((s) => {
+    if (!PITCHED.includes(s.inst) || s.pending !== id) return;
+    baked[s.inst] = bakedNow[s.inst];
+    eng.bus(s.inst).setShift(pitch[s.inst] - bakedNow[s.inst], vs.at);
+  });
   owners.forEach((s, i) => {
     const v = vs[i];
     if (s.pending !== id || !running || !s.track || pieceFor(s)?.file !== v.piece.file) { v.stop(0); return; }
@@ -430,7 +442,7 @@ function wholeTrack(id) {
   if (lastWhole && lastWhole.id === id && singleSong() === id) k = (lastWhole.k + 1) % n;
   lastWhole = { id, k };
   // the song as it is: the synth's and the bass's tuning back to noon (owner, 2026-12-18)
-  PITCHED.forEach((i) => { pitch[i] = 0; });
+  PITCHED.forEach((i) => setPitch(i, 0, true));
   const extra = [];
   spots.forEach((s) => {
     if (accepts(s, id)) {
@@ -908,16 +920,22 @@ function drawPitchKnobs() {
     noStroke();
     fill(v ? PAPER : FADED); textStyle(BOLD); textAlign(CENTER, CENTER);
     textSize(v ? 11 : 9);
-    text(v ? (v > 0 ? '+' : '−') + Math.abs(v) : 'PITCH', k.x, k.y + k.r + 11);
+    text(v ? fmtPitch(v) : 'PITCH', k.x, k.y + k.r + 11);
   });
 }
 const pitchKnobAt = (x, y) => PITCHED.map(pitchKnob).find((k) => k && Math.hypot(x - k.x, y - (k.y + 4)) <= k.r + 14) || null;
 let lastPitchTap = { inst: null, t: 0 };
-function setPitch(inst, n) {
-  n = Math.max(-PITCH_MAX, Math.min(PITCH_MAX, Math.round(n)));
+// Continuous (tenths of a semitone), a notch at noon; heard at once: the
+// playing voice shifted live by the difference with its baked pitch
+const fmtPitch = (n) => (n > 0 ? '+' : '−') + (Math.abs(n) % 1 ? Math.abs(n).toFixed(1) : Math.abs(n));
+function setPitch(inst, n, quiet) {
+  n = Math.round(Math.max(-PITCH_MAX, Math.min(PITCH_MAX, n)) * 10) / 10;
+  if (Math.abs(n) < 0.2) n = 0;
   if (n === pitch[inst]) return false;
   pitch[inst] = n;
-  say(n ? `${NAMES[inst]} : ${n > 0 ? '+' : '−'}${Math.abs(n)} demi-ton${Math.abs(n) > 1 ? 's' : ''}` : `${NAMES[inst]} : pitch d’origine`, 1500);
+  const s = spotOf(inst);
+  if (eng && s.voice) eng.bus(inst).setShift(n - baked[inst]);
+  if (!quiet) say(n ? `${NAMES[inst]} : ${fmtPitch(n)} demi-ton${Math.abs(n) >= 2 ? 's' : ''}` : `${NAMES[inst]} : pitch d’origine`, 1500);
   return true;
 }
 // the knob let go: that instrument again, at its new pitch, on the next bar
@@ -1016,8 +1034,8 @@ function encodePreset() {
   // when off; the tempo: "t" + its percent (71-141), left out at 100
   const fx = KNOBS.filter((k) => k.name !== 'tempo').map((k) => Math.round(knobPos(k) * (k.bipolar ? 8 : 9))).join('');
   const pct = Math.round(eng.fx.speed * 100);
-  // the tunings: "k" + s/b + the semitones + 6 (00-12), left out at 0
-  const k = PITCHED.filter((i) => pitch[i]).map((i) => `-k${PITCH_LETTER[i]}${String(pitch[i] + PITCH_MAX).padStart(2, '0')}`).join('');
+  // the tunings: "k" + s/b + (semitones + 6) in tenths (000-120), left out at 0
+  const k = PITCHED.filter((i) => pitch[i]).map((i) => `-k${PITCH_LETTER[i]}${String(Math.round((pitch[i] + PITCH_MAX) * 10)).padStart(3, '0')}`).join('');
   return '1~' + parts.join('-') + `-a${tempoOn && keyOn ? 1 : 0}` + (fx === '004' ? '' : `-e${fx}`) + (pct === 100 ? '' : `-t${pct}`) + k;
 }
 function decodePreset(code) {
@@ -1031,8 +1049,8 @@ function decodePreset(code) {
     if (a) { if (out.align === null) out.align = a[1] === '1'; continue; }
     const e = /^e(\d)(\d)([0-8])$/.exec(tok);
     if (e) { if (!out.fx) out.fx = [Number(e[1]) / 9, Number(e[2]) / 9, Number(e[3]) / 8]; continue; }
-    const kp = /^k([sb])(\d{2})$/.exec(tok);
-    if (kp) { const n = Number(kp[2]) - PITCH_MAX; if (Math.abs(n) <= PITCH_MAX) out.pitch[kp[1] === 's' ? 'synth' : 'bass'] = n; continue; }
+    const kp = /^k([sb])(\d{3})$/.exec(tok);
+    if (kp) { const n = Math.round(Number(kp[2]) - PITCH_MAX * 10) / 10; if (Math.abs(n) <= PITCH_MAX) out.pitch[kp[1] === 's' ? 'synth' : 'bass'] = n; continue; }
     const tp = /^t(\d{2,3})$/.exec(tok);
     if (tp) { const n = Number(tp[1]); if (out.tempo == null && n >= 71 && n <= 141) out.tempo = n; continue; }
     const t = /^([dpsb])(?:0|(\d{2})\.(\d{1,2})(m?))$/.exec(tok);
@@ -1056,7 +1074,7 @@ function applyPreset(p) {
     s.track = v ? v.track : null; s.part = v ? v.part : 0; s.muted = v ? v.muted : false;
   });
   if (p.align !== null) { tempoOn = keyOn = p.align; eng.tempoMatch = p.align; }
-  PITCHED.forEach((i) => { pitch[i] = (p.pitch && p.pitch[i]) || 0; });
+  PITCHED.forEach((i) => { pitch[i] = (p.pitch && p.pitch[i]) || 0; baked[i] = pitch[i]; });
   KNOBS.forEach((k, i) => {
     if (k.name === 'tempo') setKnob(k, p.tempo ? Math.log2(p.tempo / 100) + 0.5 : 0.5);
     else setKnob(k, p.fx ? p.fx[i] : k.bipolar ? 0.5 : 0);
@@ -1146,7 +1164,7 @@ function resetFx() {
   KNOBS.forEach((k) => setKnob(k, knobRest(k)));
   // the synth's and the bass's pitch too (owner, 2026-12-18)
   const tuned = PITCHED.filter((i) => pitch[i]);
-  tuned.forEach((i) => { pitch[i] = 0; });
+  tuned.forEach((i) => setPitch(i, 0, true));
   if (tempoMoved) settleTempo();
   else if (running && tuned.length) launch(tuned.map(spotOf).filter((s) => s.track));
   say('Effets et pitch remis à zéro');
@@ -2386,7 +2404,7 @@ function move(e) {
   }
   if (drag && drag.kind === 'slider') return setVol(drag.s, pos(e).y);
   if (drag && drag.kind === 'seek') return seekSong(pos(e).x);
-  if (drag && drag.kind === 'pitch') { const { x, y } = pos(e); setPitch(drag.inst, drag.v0 + ((drag.y0 - y) + (x - drag.x0)) / 14); return; }
+  if (drag && drag.kind === 'pitch') { const { x, y } = pos(e); setPitch(drag.inst, drag.v0 + ((drag.y0 - y) + (x - drag.x0)) / 16, true); return; }
   if (drag && (drag.kind === 'resize' || drag.kind === 'sec')) return songMove(pos(e).x);
   if (!drag || !drag.card) return;
   const { x, y } = pos(e);
@@ -2408,7 +2426,10 @@ function up(e) {
   if (d.kind === 'songplay') return playSong();
   if (d.kind === 'export') return exportSong();
   if (d.kind === 'seek') return;
-  if (d.kind === 'pitch') { if (pitch[d.inst] !== d.v0) settlePitch(d.inst); return; }
+  if (d.kind === 'pitch') {
+    if (pitch[d.inst] !== d.v0) { settlePitch(d.inst); say(pitch[d.inst] ? `${NAMES[d.inst]} : ${fmtPitch(pitch[d.inst])} demi-ton` : `${NAMES[d.inst]} : pitch d’origine`, 1500); }
+    return;
+  }
   if (d.kind === 'resize' || d.kind === 'sec' || d.kind === 'secdel' || d.kind === 'undo') return songUp(d);
   if (d.kind === 'arrow') return stepPart(d.s, d.dir);
   if (d.kind === 'dice') { hatPop = millis(); return randomTable(); }
