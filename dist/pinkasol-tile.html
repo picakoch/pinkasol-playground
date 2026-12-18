@@ -930,6 +930,8 @@ const HINT1 = 'Glissez une carte sur un instrument · touchez-le : couper / reme
 
 let eng = null, loadError = null, started = false;
 let running = false, opSeq = 0, tempoOn = true, keyOn = true;
+const PITCH_MAX = 6, PITCHED = ['synth', 'bass'], PITCH_LETTER = { synth: 's', bass: 'b' };
+const pitch = { synth: 0, bass: 0 };
 let hint = HINT0, hintUntil = 0, tempHint = '';
 const VOL_MAX = 1.2;
 const spotOf = (inst) => spots.find((s) => s.inst === inst);
@@ -1138,7 +1140,7 @@ const accepts = (s, track) => !!(eng && stemsOf(track).includes(s.inst));
 function pieceFor(s) {
   const pt = eng.part(s.track, s.part);
   const p = pt ? pt[s.inst] : null;
-  const n = s.inst === 'synth' ? synthShift() : 0;
+  const n = (s.inst === 'synth' ? synthShift() : 0) + (pitch[s.inst] || 0);
   return p && n ? { ...p, semitones: n } : p;
 }
 function synthShift() {
@@ -1566,6 +1568,7 @@ function drawCompactScaled() {
   chips.length = 0;
   compactIssues = [];
   spots.forEach(drawSpotCompact);
+  drawPitchKnobs();
   drawButtons();
   drawKnobs();
   drawResetButton();
@@ -1655,6 +1658,47 @@ function drawToken(c, x, y, d, lifted, current) {
   }
 }
 
+function pitchKnob(inst) {
+  const s = spotOf(inst);
+  if (!s || !s.w) return null;
+  const lh = L.inline ? 32 : 18, top = s.cy - s.h / 2;
+  const area = s.h - lh - (L.inline ? 0 : L.arrowsH || ARROWS_H) - 4;
+  const R = Math.min(s.w * 0.42, area * 0.42), cy = top + area - 0.86 * R;
+  const r = L.inline || R < 50 ? 11 : 14;
+  const x = Math.min(s.cx + s.w / 2 - r - 6, s.cx + R * 0.95);
+  return { inst, x, y: Math.max(top + r + 6, cy - R * 1.45), r };
+}
+function drawPitchKnobs() {
+  PITCHED.forEach((inst, i) => {
+    const k = pitchKnob(inst), v = pitch[inst];
+    if (!k) return;
+    const p = (v + PITCH_MAX) / (2 * PITCH_MAX), a = KA0 + (KA1 - KA0) * p, mid = (KA0 + KA1) / 2;
+    noFill(); strokeCap(ROUND); strokeWeight(3);
+    stroke(FADED); arc(k.x, k.y, k.r * 2 + 9, k.r * 2 + 9, KA0, KA1);
+    if (v) { stroke(ORANGE); arc(k.x, k.y, k.r * 2 + 9, k.r * 2 + 9, Math.min(mid, a), Math.max(mid, a)); }
+    noStroke();
+    fill(PAPER); roughEllipse(k.x, k.y, k.r, k.r, 1395 + i * 3, 0.6);
+    stroke(BLUE); strokeWeight(3);
+    line(k.x + Math.cos(a) * k.r * 0.25, k.y + Math.sin(a) * k.r * 0.25, k.x + Math.cos(a) * k.r * 0.8, k.y + Math.sin(a) * k.r * 0.8);
+    noStroke();
+    fill(v ? PAPER : FADED); textStyle(BOLD); textAlign(CENTER, CENTER);
+    textSize(v ? 11 : 9);
+    text(v ? (v > 0 ? '+' : '−') + Math.abs(v) : 'PITCH', k.x, k.y + k.r + 11);
+  });
+}
+const pitchKnobAt = (x, y) => PITCHED.map(pitchKnob).find((k) => k && Math.hypot(x - k.x, y - (k.y + 4)) <= k.r + 14) || null;
+let lastPitchTap = { inst: null, t: 0 };
+function setPitch(inst, n) {
+  n = Math.max(-PITCH_MAX, Math.min(PITCH_MAX, Math.round(n)));
+  if (n === pitch[inst]) return false;
+  pitch[inst] = n;
+  say(n ? `${NAMES[inst]} : ${n > 0 ? '+' : '−'}${Math.abs(n)} demi-ton${Math.abs(n) > 1 ? 's' : ''}` : `${NAMES[inst]} : pitch d’origine`, 1500);
+  return true;
+}
+function settlePitch(inst) {
+  const s = spotOf(inst);
+  if (running && s.track) launch([s]);
+}
 function drawSpotCompact(s) {
   const lh = L.inline ? 32 : 18; // the song's line under the drawing (then the ‹ › row)
   const area = s.h - lh - (L.inline ? 0 : L.arrowsH || ARROWS_H) - 4;
@@ -1735,19 +1779,22 @@ function encodePreset() {
   });
   const fx = KNOBS.filter((k) => k.name !== 'tempo').map((k) => Math.round(knobPos(k) * (k.bipolar ? 8 : 9))).join('');
   const pct = Math.round(eng.fx.speed * 100);
-  return '1~' + parts.join('-') + `-a${tempoOn && keyOn ? 1 : 0}` + (fx === '004' ? '' : `-e${fx}`) + (pct === 100 ? '' : `-t${pct}`);
+  const k = PITCHED.filter((i) => pitch[i]).map((i) => `-k${PITCH_LETTER[i]}${String(pitch[i] + PITCH_MAX).padStart(2, '0')}`).join('');
+  return '1~' + parts.join('-') + `-a${tempoOn && keyOn ? 1 : 0}` + (fx === '004' ? '' : `-e${fx}`) + (pct === 100 ? '' : `-t${pct}`) + k;
 }
 function decodePreset(code) {
   if (!eng || typeof code !== 'string' || !code.length || code.length > 200 || !/^[A-Za-z0-9._~-]+$/.test(code)) return null;
   const m = /^1~(.*)$/.exec(code);
   if (!m) return null;
   const byLetter = { d: 'drums', p: 'piano', s: 'synth', b: 'bass' };
-  const out = { spots: {}, align: null, fx: null, tempo: null };
+  const out = { spots: {}, align: null, fx: null, tempo: null, pitch: {} };
   for (const tok of m[1].split('-')) {
     const a = /^a([01])$/.exec(tok);
     if (a) { if (out.align === null) out.align = a[1] === '1'; continue; }
     const e = /^e(\d)(\d)([0-8])$/.exec(tok);
     if (e) { if (!out.fx) out.fx = [Number(e[1]) / 9, Number(e[2]) / 9, Number(e[3]) / 8]; continue; }
+    const kp = /^k([sb])(\d{2})$/.exec(tok);
+    if (kp) { const n = Number(kp[2]) - PITCH_MAX; if (Math.abs(n) <= PITCH_MAX) out.pitch[kp[1] === 's' ? 'synth' : 'bass'] = n; continue; }
     const tp = /^t(\d{2,3})$/.exec(tok);
     if (tp) { const n = Number(tp[1]); if (out.tempo == null && n >= 71 && n <= 141) out.tempo = n; continue; }
     const t = /^([dpsb])(?:0|(\d{2})\.(\d{1,2})(m?))$/.exec(tok);
@@ -1760,7 +1807,7 @@ function decodePreset(code) {
     if (!tr || !(k >= 0 && k < (tr.parts || []).length) || !accepts(spotOf(inst), tr.id)) continue;
     out.spots[inst] = { track: tr.id, part: k, muted: t[4] === 'm' };
   }
-  return Object.keys(out.spots).length || out.align !== null || out.fx || out.tempo ? out : null;
+  return Object.keys(out.spots).length || out.align !== null || out.fx || out.tempo || Object.keys(out.pitch).length ? out : null;
 }
 function applyPreset(p) {
   if (!p) return false;
@@ -1770,6 +1817,7 @@ function applyPreset(p) {
     s.track = v ? v.track : null; s.part = v ? v.part : 0; s.muted = v ? v.muted : false;
   });
   if (p.align !== null) { tempoOn = keyOn = p.align; eng.tempoMatch = p.align; }
+  PITCHED.forEach((i) => { pitch[i] = (p.pitch && p.pitch[i]) || 0; });
   KNOBS.forEach((k, i) => {
     if (k.name === 'tempo') setKnob(k, p.tempo ? Math.log2(p.tempo / 100) + 0.5 : 0.5);
     else setKnob(k, p.fx ? p.fx[i] : k.bipolar ? 0.5 : 0);
@@ -1895,7 +1943,7 @@ function sectionSpec(code) {
     const pt = eng.part(v.track, v.part), pc = pt && pt[inst];
     if (!pc) continue;
     const pi = p.spots.piano;
-    const n = inst === 'synth' && align && pi && pi.track !== v.track ? eng.keyShift(eng.byId[v.track].key, eng.byId[pi.track].key) : 0;
+    const n = (inst === 'synth' && align && pi && pi.track !== v.track ? eng.keyShift(eng.byId[v.track].key, eng.byId[pi.track].key) : 0) + ((p.pitch && p.pitch[inst]) || 0);
     items.push({ p: n ? { ...pc, semitones: n } : pc, gain: v.muted ? 0 : 1 });
   }
   const fx = p.fx ? { reverb: p.fx[0], delay: p.fx[1], filter: p.fx[2] * 2 - 1 } : {};
@@ -2904,6 +2952,15 @@ function down(e) {
   if (buttons.dice && onButton(buttons.dice, x, y)) { drag = { kind: 'dice' }; return; }
   const rs = buttons.reset;
   if (rs && x >= rs.x && x <= rs.x + rs.w && y >= rs.y && y <= rs.y + rs.h) { drag = { kind: 'reset' }; return; }
+  const pk = pitchKnobAt(x, y);
+  if (pk) {
+    const now = millis();
+    if (lastPitchTap.inst === pk.inst && now - lastPitchTap.t < 380) { lastPitchTap = { inst: null, t: 0 }; if (setPitch(pk.inst, 0)) settlePitch(pk.inst); return; }
+    lastPitchTap = { inst: pk.inst, t: now };
+    drag = { kind: 'pitch', inst: pk.inst, x0: x, y0: y, v0: pitch[pk.inst] };
+    e.target.setPointerCapture(e.pointerId);
+    return;
+  }
   const kn = knobAt(x, y);
   if (kn) {
     const now = millis();
@@ -2975,6 +3032,7 @@ function move(e) {
   }
   if (drag && drag.kind === 'slider') return setVol(drag.s, pos(e).y);
   if (drag && drag.kind === 'seek') return seekSong(pos(e).x);
+  if (drag && drag.kind === 'pitch') { const { x, y } = pos(e); setPitch(drag.inst, drag.v0 + ((drag.y0 - y) + (x - drag.x0)) / 14); return; }
   if (drag && (drag.kind === 'resize' || drag.kind === 'sec')) return songMove(pos(e).x);
   if (!drag || !drag.card) return;
   const { x, y } = pos(e);
@@ -2996,6 +3054,7 @@ function up(e) {
   if (d.kind === 'songplay') return playSong();
   if (d.kind === 'export') return exportSong();
   if (d.kind === 'seek') return;
+  if (d.kind === 'pitch') { if (pitch[d.inst] !== d.v0) settlePitch(d.inst); return; }
   if (d.kind === 'resize' || d.kind === 'sec' || d.kind === 'secdel' || d.kind === 'undo') return songUp(d);
   if (d.kind === 'arrow') return stepPart(d.s, d.dir);
   if (d.kind === 'dice') { hatPop = millis(); return randomTable(); }
