@@ -78,6 +78,12 @@ def main():
     # No way out of a tile: hide the link back to the playground's menu
     html = html.replace('<a id="back" href="/">← Pinkasol</a>', "")
 
+    # The MP3 encoder (the song's export), inline like the engine
+    tag = '<script src="/lib/mp3-encoder.js"></script>'
+    if tag in html:
+        html = html.replace(tag, "<script>\n" + (ROOT / "lib" / "mp3-encoder.js").read_text() + "\n</script>")
+    # Whole-line // comments out (the sources keep them): room under the cap
+    html = "\n".join(l for l in html.split("\n") if not l.lstrip().startswith("//"))
     size = len(html.encode("utf-8"))
     if size > MAX_BYTES:
         sys.exit(f"error: {size} bytes, a code tile is {MAX_BYTES} at most")

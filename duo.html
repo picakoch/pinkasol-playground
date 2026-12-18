@@ -25,6 +25,7 @@
   #keep .row { display: flex; gap: 10px; flex-wrap: wrap; }
   #keep button { min-height: 44px; padding: 0 16px; border: 0; background: #174596; color: #fdfdfd; font: inherit; letter-spacing: .04em; cursor: pointer; }
   #keep button.light { background: #7f97c7; }
+  #keep button[hidden] { display: none; }
 </style>
 <script src="/lib/p5.min.js"></script>
 <script src="/lib/pinkasol-engine.js"></script>
@@ -37,7 +38,8 @@
     <p class="mix" id="keep-mix"></p>
     <p class="code" id="keep-code"></p>
     <p class="msg" id="keep-msg"></p>
-    <div class="row"><button id="keep-share" type="button">PARTAGER PAR E-MAIL</button><button id="keep-close" class="light" type="button">FERMER</button></div>
+    <div class="row"><button id="keep-add" type="button">METTRE DANS LE MIX</button><button id="keep-replace" type="button" hidden></button></div>
+    <div class="row" style="margin-top:10px"><button id="keep-share" class="light" type="button">PARTAGER PAR E-MAIL</button><button id="keep-close" class="light" type="button">FERMER</button></div>
   </div>
 </div>
 <script>
@@ -326,6 +328,7 @@ const setPart = (id, k) => spots.forEach((s) => { if (s.track === id) s.part = k
 // 30 ms); else on the next bar of the running clock
 async function launch(list, extra = [], now = false) {
   const id = ++opSeq;
+  stopSong();
   if (presetPending) { presetPending = false; hint = HINT1; }
   // the drums first: with the tempo switch on, the first piece leads
   list = list.filter((s) => s.track).sort((a, b) => (b.inst === 'drums') - (a.inst === 'drums'));
@@ -659,8 +662,13 @@ function layoutCompact() {
   const back = document.getElementById('back');
   if (back) back.style.display = 'none';
   const short = H < 420;
-  // top: play/stop and the random face; bottom: ♥ Garder (all >= 44 px)
-  const tbH = short ? 46 : 64, bbH = short ? 46 : 60;
+  // top: play / stop, the effects' knobs and ↺ on one row (owner,
+  // 2026-12-18: more compact); bottom: the song, ♥ Garder, its track and its
+  // buttons (all >= 44 px): on one line when wide or short, else the
+  // buttons over the track
+  const tbH = short ? 46 : 54;
+  const oneRow = short || W >= 640;
+  const bbH = short ? 46 : oneRow ? 60 : 44 + 6 + 54;
   if (short) pad = 5;
   // tokens: one row of 10 when there is room, else two rows of 5
   const perRow = (W - 2 * pad) / 10 >= 56 ? 10 : 5;
@@ -698,26 +706,36 @@ function layoutCompact() {
   L.arrowsH = short ? 0 : ARROWS_H;
   const gap = short ? 2 : 10;
   const cw = (W - 2 * pad) / 4;
-  // the effects' knobs under the buttons, when the instruments keep >= 150 px
+  // the knobs' row (their labels under them), when the instruments keep
+  // >= 150 px; else play and ↺ alone
   let kh = short ? 0 : 78;
-  if (H - 2 * pad - (tbH + gap + hintH + tokensH + gap + bbH) - kh < 150) kh = 0;
-  const fixed = tbH + kh + gap + hintH + tokensH + gap + bbH;
+  if (H - 2 * pad - (gap + hintH + tokensH + gap + bbH) - kh < 150) kh = 0;
+  const ctlH = kh || tbH;
+  const fixed = ctlH + gap + hintH + tokensH + gap + bbH;
   const ch = Math.max(60, Math.min(H - 2 * pad - fixed, cw * 1.25 + 24 + (short ? 16 : L.arrowsH)));
   // the whole stack centred
   let y = Math.max(pad, (H - fixed - ch) / 2);
-  // play / stop alone at the top: no random button (owner, 2026-11-24)
-  buttons.play = { x: W / 2, y: y + tbH / 2, r: short ? 21 : 24 };
+  // play / stop at the left of the knobs, ↺ at their right; no random
+  // button (owner, 2026-11-24)
+  const rowW = Math.min(W - 2 * pad, 620), x0 = W / 2 - rowW / 2;
+  const ky = y + (kh ? 26 : ctlH / 2);
   buttons.dice = null;
-  // ↺ RESET: every effect knob back to zero, right of play
-  buttons.reset = { x: W / 2 + 46, y: y + tbH / 2 - 22, w: 84, h: 44 };
-  y += tbH;
-  const kgap = Math.min(120, (W - 2 * pad) / KNOBS.length);
+  if (kh) {
+    buttons.play = { x: x0 + 28, y: ky, r: 24 };
+    buttons.reset = { x: x0 + rowW - 46, y: ky - 22, w: 44, h: 44, round: true };
+  } else { // no knobs: the two side by side, centred
+    buttons.play = { x: W / 2 - 30, y: ky, r: short ? 21 : 24 };
+    buttons.reset = { x: W / 2 + 8, y: ky - 22, w: 44, h: 44, round: true };
+  }
+  const kx0 = x0 + 62, kx1 = x0 + rowW - 54, kgap = Math.min(120, (kx1 - kx0) / KNOBS.length);
+  // the BAS / HAUT and − / + marks: closer when narrow, none when cramped
+  L.knobEnds = kgap < 80 ? null : kgap < 100 ? 4 : 12;
   KNOBS.forEach((k, i) => {
     k.r = kh ? 20 : 0;
-    k.x = W / 2 + (i - (KNOBS.length - 1) / 2) * kgap;
-    k.y = y + 28;
+    k.x = (kx0 + kx1) / 2 + (i - (KNOBS.length - 1) / 2) * kgap;
+    k.y = ky;
   });
-  y += kh;
+  y += ctlH;
   spots.forEach((s, i) => {
     s.w = cw - 6; s.h = ch - 6;
     s.cx = pad + cw * (i + 0.5);
@@ -745,12 +763,25 @@ function layoutCompact() {
     c.y = y + Math.floor(i / perRow) * (d + titleH + 6);
   });
   y += tokensH + gap;
-  const kw = Math.min(140, W - 2 * pad);
-  buttons.keep = { x: W / 2 - kw / 2, y: y + (bbH - 44) / 2, w: kw, h: 44 };
+  // the song: ♥ GARDER, ▶ (the song), the track, ⤓ MP3
+  const kw = 112, ew = 72;
+  if (oneRow) {
+    const by = y + (bbH - 44) / 2;
+    buttons.keep = { x: pad, y: by, w: kw, h: 44 };
+    buttons.songPlay = { x: pad + kw + 4, y: by, w: 44, h: 44 };
+    buttons.export = { x: W - pad - ew, y: by, w: ew, h: 44 };
+    L.track = { x: pad + kw + 54, y: y + 3, w: W - 2 * pad - kw - 54 - ew - 6, h: bbH - 6 };
+  } else {
+    buttons.keep = { x: pad, y, w: kw, h: 44 };
+    buttons.songPlay = { x: W / 2 - 22, y, w: 44, h: 44 };
+    buttons.export = { x: W - pad - ew, y, w: ew, h: 44 };
+    L.track = { x: pad, y: y + 50, w: W - 2 * pad, h: 54 };
+  }
   buttons.tempo = { x: -999, y: -999, w: 0, h: 0 };
   buttons.key = { x: -999, y: -999, w: 0, h: 0 };
 }
 const ARROWS_H = 40;
+const BADGE_GAP = 9; // between an instrument's song badge and its title
 
 function drawCompact() {
   background(BLUE);
@@ -767,6 +798,7 @@ function drawCompactScaled() {
   drawButtons();
   drawKnobs();
   drawResetButton();
+  drawSong();
   // the instruction above the tokens; a shared table waiting for a gesture,
   // or a passing message, take its place (on paper for the shared table)
   textAlign(CENTER, CENTER); textStyle(BOLD);
@@ -863,8 +895,8 @@ function drawSpotCompact(s) {
   const lh = L.inline ? 32 : 18; // the song's line under the drawing (then the ‹ › row)
   const area = s.h - lh - (L.inline ? 0 : L.arrowsH || ARROWS_H) - 4;
   const r = Math.min(s.w * 0.42, area * 0.42);
-  const on = !!(s.track && running);
-  const lv = on && s.voice && s.voice.ready ? s.voice.level() : 0;
+  const on = !!(s.track && (running || songOn()));
+  const lv = songOn() ? (s.muted ? 0 : song.level) : on && s.voice && s.voice.ready ? s.voice.level() : 0;
   s.pulse = lerp(s.pulse, lv, 0.35);
   s.shake *= 0.88;
   const top = s.cy - s.h / 2;
@@ -907,17 +939,17 @@ function drawSpotCompact(s) {
     const room = s.w - nA * 40 - (nA ? 4 : 0);
     const mid = nA === 1 ? s.cx - 20 : s.cx;
     let label = `${c.title} · ${s.part + 1}`;
-    const badge = 16;
-    while (ts > 11 && textWidth(label) + badge + 4 > room) { ts -= 0.5; textSize(ts); }
-    if (textWidth(label) + badge + 4 > room) label = `· ${s.part + 1}`; // the motif says the song
-    const withBadge = textWidth(label) + badge + 4 <= room || label.startsWith('·');
-    const tw = textWidth(label) + (withBadge ? badge + 4 : 0);
+    const badge = 16, bg = BADGE_GAP;
+    while (ts > 11 && textWidth(label) + badge + bg > room) { ts -= 0.5; textSize(ts); }
+    if (textWidth(label) + badge + bg > room) label = `· ${s.part + 1}`; // the motif says the song
+    const withBadge = textWidth(label) + badge + bg <= room || label.startsWith('·');
+    const tw = textWidth(label) + (withBadge ? badge + bg : 0);
     if (tw > room) compactIssues.push('spot ' + label);
     let x = mid - tw / 2;
     if (withBadge) {
       fill(s.muted ? FADED : PAPER); roughEllipse(x + badge / 2, y, badge / 2, badge / 2, 600 + c.i, 0.6);
       motif(c.i, x + badge / 2, y, badge * 0.32, 700 + c.i * 17);
-      x += badge + 4;
+      x += badge + bg;
     }
     fill(s.muted ? FADED : PAPER);
     text(label, x, y);
@@ -1036,6 +1068,10 @@ function openKeep() {
   $('keep-msg').textContent = '';
   $('keep').hidden = false;
   window.lastPreset = encodePreset();
+  // a section selected on the track: it can take this table instead
+  const rp = $('keep-replace');
+  rp.hidden = !(song.sel >= 0 && song.sections[song.sel]);
+  rp.textContent = `REMPLACER LA SECTION ${song.sel + 1}`;
 }
 function closeKeep() { $('keep').hidden = true; shareWaiting = false; clearTimeout(shareTimer); }
 function shareFallback() {
@@ -1082,9 +1118,10 @@ function drawKnobs() {
     fill(on ? PAPER : FADED); textStyle(BOLD); textSize(11); textAlign(CENTER, CENTER);
     const label = k.onLabel && on ? k.onLabel(p) : k.label;
     text(label, k.x, k.y + k.r + 16);
-    if (k.ends) { // small marks at the ends (filter: low / high; tempo: − / +)
+    if (k.ends && L.knobEnds != null) { // small marks at the ends (filter: low / high; tempo: − / +)
       fill(on ? PAPER : FADED); textSize(k.ends[0].length > 1 ? 9 : 13);
-      text(k.ends[0], k.x - k.r - 12, k.y + k.r + 2); text(k.ends[1], k.x + k.r + 14, k.y + k.r + 2);
+      const e = L.knobEnds;
+      text(k.ends[0], k.x - k.r - e, k.y + k.r + 2); text(k.ends[1], k.x + k.r + e + 2, k.y + k.r + 2);
     }
   });
 }
@@ -1112,6 +1149,14 @@ function drawResetButton() {
   if (!r) return;
   const idle = fxAtRest();
   fill(idle ? FADED : PAPER);
+  if (r.round) { // a small paper disc, its name under it like the knobs'
+    const cx = r.x + r.w / 2, cy = r.y + r.h / 2;
+    roughEllipse(cx, cy, 17, 17, 1390, 0.8);
+    fill(BLUE); textStyle(BOLD); textSize(20); textAlign(CENTER, CENTER);
+    text('↺', cx, cy);
+    if (KNOBS[0].r) { fill(idle ? FADED : PAPER); textSize(11); text('RESET', cx, KNOBS[0].y + KNOBS[0].r + 16); }
+    return;
+  }
   roughRect(r.x + 2, r.y + 8, r.w - 4, r.h - 16, 1390, 1);
   fill(BLUE); textStyle(BOLD); textSize(12); textAlign(CENTER, CENTER);
   text('↺ RESET', r.x + r.w / 2, r.y + r.h / 2 - 1);
@@ -1147,6 +1192,343 @@ function stepPart(s, dir) {
   spotPart(s, k);
 }
 
+// ---------- the song: tables one after the other (owner, 2026-12-18) ----------
+// "♥ Garder → Mettre dans le mix" puts the table as it is (its preset code)
+// at the end of the track; a section plays its loop `loops` times. Drag a
+// section's right edge: its length, in whole loops; drag it: its place;
+// tap it: back on the table (and heard), its ✕ takes it out. ▶ plays the
+// song from the selected section, ⤓ MP3 exports it: both from the same
+// offline rendering (engine renderSong), so the file is what was heard
+const SONG_MAX = 40, LOOPS_MAX = 32;
+const song = { sections: [], sel: -1, player: null, rendered: null, key: '', job: null, busy: '', progress: 0, rects: [], level: 0, at: -1 };
+let secSeq = 0;
+const songOn = () => !!(song.player && song.player.playing);
+// A section from a preset code: its pieces (as the table would play them:
+// the synth keyed to the piano, muted ones silent), tempo and effects
+function sectionSpec(code) {
+  const p = decodePreset(code);
+  if (!p) return null;
+  const align = p.align ?? true;
+  const items = [];
+  for (const inst of INSTS) {
+    const v = p.spots[inst];
+    if (!v) continue;
+    const pt = eng.part(v.track, v.part), pc = pt && pt[inst];
+    if (!pc) continue;
+    const pi = p.spots.piano;
+    const n = inst === 'synth' && align && pi && pi.track !== v.track ? eng.keyShift(eng.byId[v.track].key, eng.byId[pi.track].key) : 0;
+    items.push({ p: n ? { ...pc, semitones: n } : pc, gain: v.muted ? 0 : 1 });
+  }
+  const fx = p.fx ? { reverb: p.fx[0], delay: p.fx[1], filter: p.fx[2] * 2 - 1 } : {};
+  return { items, align, speed: (p.tempo || 100) / 100, fx, dec: p };
+}
+function sectionOf(code, loops) {
+  const spec = sectionSpec(code);
+  if (!spec || !spec.items.some((it) => it.gain > 0)) return null;
+  const plan = eng.songPlan({ ...spec, loops: 1 });
+  // about 8 bars to start with: 2 loops of 4 bars, 1 of 8
+  const n = loops || Math.max(1, Math.round(8 / (plan.unit / plan.bar)));
+  return { id: ++secSeq, code, spec, plan, loops: Math.min(LOOPS_MAX, n) };
+}
+const secDur = (sec) => sec.plan.unit * sec.loops;
+const songLength = () => song.sections.reduce((a, s) => a + secDur(s), 0);
+const songKey = () => song.sections.map((s) => `${s.code}*${s.loops}`).join('_');
+function songChanged() { stopSong(); }
+function addSection(code = encodePreset()) {
+  if (song.sections.length >= SONG_MAX) return say(`Le morceau est complet (${SONG_MAX} sections)`), false;
+  const sec = sectionOf(code);
+  if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
+  song.sections.push(sec);
+  song.sel = song.sections.length - 1;
+  songChanged();
+  say(`Section ${song.sections.length} ajoutée au morceau`);
+  return true;
+}
+function replaceSection(i, code = encodePreset()) {
+  const old = song.sections[i], sec = old && sectionOf(code, old.loops);
+  if (!sec) return say("Mettez d'abord une chanson sur un instrument"), false;
+  song.sections[i] = sec;
+  songChanged();
+  say(`Section ${i + 1} remplacée`);
+  return true;
+}
+function removeSection(i) {
+  song.sections.splice(i, 1);
+  song.sel = Math.min(song.sel, song.sections.length - 1);
+  if (!song.sections.length) song.sel = -1;
+  songChanged();
+  say(`Section ${i + 1} retirée`);
+}
+function moveSection(from, to) {
+  if (from === to) return;
+  const [sec] = song.sections.splice(from, 1);
+  song.sections.splice(to, 0, sec);
+  song.sel = to;
+  songChanged();
+}
+function setLoops(sec, n) {
+  n = Math.min(LOOPS_MAX, Math.max(1, Math.round(n)));
+  if (n === sec.loops) return;
+  sec.loops = n;
+  songChanged();
+}
+// The song rendered offline (cached by its sections and their lengths)
+async function renderedSong() {
+  const key = songKey();
+  if (song.rendered && song.key === key) return song.rendered;
+  if (song.job && song.job.key === key) return song.job.p;
+  const p = eng.renderSong(song.sections.map((s) => ({ ...s.spec, loops: s.loops })), { onProgress: (f) => { song.progress = f; } });
+  song.job = { key, p };
+  try {
+    const r = await p;
+    song.rendered = r; song.key = key;
+    return r;
+  } finally { if (song.job && song.job.p === p) song.job = null; }
+}
+async function playSong() {
+  if (song.busy) return;
+  if (songOn()) { stopSong(); return say('Morceau arrêté'); }
+  if (!song.sections.length) return say('Le morceau est vide : ♥ Garder, puis « Mettre dans le mix »', 3500);
+  const key = songKey();
+  song.busy = 'play'; song.progress = 0;
+  let r;
+  try { r = await renderedSong(); } catch (e) { console.error(e); return say('Le morceau ne se prépare pas'); } finally { song.busy = ''; }
+  if (!r || songKey() !== key) return; // changed meanwhile
+  stopTable();
+  const from = song.sel >= 0 && song.sel < r.marks.length ? r.marks[song.sel].t0 : 0;
+  const pl = eng.playBuffer(r.buffer, from);
+  song.player = pl; song.at = -1;
+  pl.onended = () => { if (song.player === pl) song.player = null; };
+  say(song.sel > 0 ? `Le morceau, depuis la section ${song.sel + 1}` : 'Le morceau, du début');
+}
+function stopSong() {
+  if (song.player) song.player.stop();
+  song.player = null;
+}
+// While the song plays: its section on the table (the cats play it)
+function followSong() {
+  if (!songOn() || !song.rendered) { song.level = 0; return null; }
+  const t = song.player.position();
+  song.level = song.player.level();
+  const i = song.rendered.marks.findIndex((m) => t >= m.t0 && t < m.t0 + m.dur);
+  if (i >= 0 && i !== song.at) {
+    song.at = i; song.sel = i;
+    const d = song.sections[i].spec.dec;
+    INSTS.forEach((inst) => {
+      const s = spotOf(inst), v = d.spots[inst];
+      s.track = v ? v.track : null; s.part = v ? v.part : 0; s.muted = v ? v.muted : false;
+    });
+  }
+  return t;
+}
+// A tap on a section: playing, the song jumps there; else that table on
+// the table, heard (to change it: Garder → Remplacer la section)
+function tapSection(i) {
+  song.sel = i;
+  if (songOn()) { stopSong(); return playSong(); }
+  applyPreset(song.sections[i].spec.dec);
+  presetPending = false; hint = HINT1;
+  startTable();
+  say(`Section ${i + 1} sur la table`);
+}
+// ⤓ MP3: the song rendered, encoded (192 kbps), handed out as a file
+let dlWaiting = false, dlTimer = null;
+async function exportSong() {
+  if (song.busy) return;
+  if (!song.sections.length) return say('Le morceau est vide : ♥ Garder, puis « Mettre dans le mix »', 3500);
+  if (!window.Mp3Encoder) return say("L'export MP3 n'est pas encore là");
+  song.busy = 'export'; song.progress = 0;
+  try {
+    const r = await renderedSong();
+    const b = r.buffer;
+    song.busy = 'mp3'; song.progress = 0;
+    const bytes = await Mp3Encoder.encode([b.getChannelData(0), b.getChannelData(1)], b.sampleRate, 192, { onProgress: (f) => { song.progress = f; } });
+    deliver(bytes, 'remix-pinkasol.mp3', 'audio/mpeg');
+  } catch (e) {
+    console.error(e);
+    say("L'export n'a pas marché");
+  } finally { song.busy = ''; }
+}
+// The file to the visitor: a download here; in the tile (no download in
+// the box) the site's page saves it (message "code-download")
+function deliver(bytes, name, type) {
+  const blob = new Blob([bytes], { type });
+  window.lastExport = blob;
+  if (window.parent === window) {
+    const a = document.createElement('a');
+    a.href = URL.createObjectURL(blob); a.download = name;
+    document.body.appendChild(a); a.click(); a.remove();
+    setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    return say(`${name} enregistré (${(blob.size / 1e6).toFixed(1)} Mo)`, 3500);
+  }
+  dlWaiting = true; clearTimeout(dlTimer);
+  try { window.parent.postMessage({ tf: 'code-download', name, type, data: blob }, '*'); } catch (e) { dlWaiting = false; }
+  dlTimer = setTimeout(() => { if (dlWaiting) { dlWaiting = false; say("Le site ne sait pas encore enregistrer le fichier", 4000); } }, 2500);
+}
+window.addEventListener('message', (e) => {
+  const d = e.data;
+  if (!d || typeof d !== 'object' || d.tf !== 'code-download' || typeof d.ok !== 'boolean' || !dlWaiting) return;
+  dlWaiting = false; clearTimeout(dlTimer);
+  say(d.ok ? 'Le MP3 est prêt' : "L'enregistrement n'a pas marché", 3500);
+});
+
+// The song's band: its buttons and its track
+const inRect = (r, x, y) => r && x >= r.x && x <= r.x + r.w && y >= r.y && y <= r.y + r.h;
+function songScale() {
+  const T = L.track, total = songLength();
+  if (drag && drag.kind === 'resize') return drag.pps; // still while resizing
+  return Math.min(T.w / 60, T.w / Math.max(total, 1e-3)); // a minute fills the track
+}
+function drawSong() {
+  const T = L.track;
+  if (!T || !eng) return;
+  const t = followSong();
+  const has = song.sections.length > 0;
+  // ▶ / ■ the song
+  const b = buttons.songPlay;
+  fill(has ? PAPER : FADED); roughRect(b.x + 2, b.y + 4, b.w - 4, b.h - 8, 1500, 1);
+  fill(BLUE);
+  const cx = b.x + b.w / 2, cy = b.y + b.h / 2;
+  if (songOn()) roughRect(cx - 7, cy - 7, 14, 14, 1501, 0.6);
+  else if (song.busy === 'play') { textStyle(BOLD); textSize(12); textAlign(CENTER, CENTER); text(`${Math.round(song.progress * 100)}%`, cx, cy); }
+  else roughShape([[cx - 6, cy - 9], [cx + 9, cy], [cx - 6, cy + 9]], 1502, 0.6);
+  // ⤓ MP3, its progress as an orange bar
+  const e = buttons.export;
+  fill(has ? PAPER : FADED); roughRect(e.x + 2, e.y + 4, e.w - 4, e.h - 8, 1510, 1);
+  const busyX = song.busy === 'export' || song.busy === 'mp3';
+  if (busyX) {
+    const f = song.busy === 'export' ? song.progress * 0.5 : 0.5 + song.progress * 0.5;
+    fill(ORANGE); rect(e.x + 4, e.y + e.h - 10, (e.w - 8) * f, 4);
+  }
+  fill(BLUE); textStyle(BOLD); textSize(12); textAlign(CENTER, CENTER);
+  text(busyX ? (song.busy === 'mp3' ? 'MP3…' : 'MIX…') : '⤓ MP3', e.x + e.w / 2, e.y + e.h / 2 - 1);
+  // the track: a faint lane
+  fill(255, 255, 255, 22); rect(T.x, T.y, T.w, T.h, 3);
+  song.rects = [];
+  if (!has) {
+    const f = fitLines('♥ Garder → Mettre dans le mix : votre morceau se construit ici', T.w - 16, 11);
+    fill(FADED); textSize(f.size); textAlign(CENTER, CENTER);
+    f.lines.forEach((l, i) => text(l, T.x + T.w / 2, T.y + T.h / 2 + (i - (f.lines.length - 1) / 2) * (f.size + 3)));
+    return;
+  }
+  const pps = songScale();
+  let x = T.x;
+  song.sections.forEach((sec, i) => {
+    const w = secDur(sec) * pps;
+    song.rects.push({ i, x, w });
+    x += w;
+  });
+  const moving = drag && drag.kind === 'sec' && drag.moved ? drag : null;
+  song.rects.forEach((r) => {
+    if (moving && r.i === moving.i) { fill(255, 255, 255, 40); rect(r.x, T.y, r.w - 3, T.h, 3); return; }
+    drawSection(song.sections[r.i], r.x, r.w, r.i);
+  });
+  if (moving) { // where it would go, and the section under the finger
+    const to = dropIndex(moving.x, moving.i);
+    const rest = song.rects.filter((r) => r.i !== moving.i);
+  const at = to < rest.length ? rest[to].x : rest.length ? rest[rest.length - 1].x + rest[rest.length - 1].w : T.x;
+    const r = song.rects[moving.i];
+    fill(ORANGE); rect(at - 3, T.y - 4, 4, T.h + 8, 2);
+    drawSection(song.sections[moving.i], moving.x - moving.offx, r.w, moving.i, true);
+  }
+  // the playhead
+  if (t != null) {
+    const px = T.x + t * pps;
+    if (px <= T.x + T.w) { fill(ORANGE); rect(px - 1.5, T.y - 5, 3, T.h + 10, 1); }
+  }
+  // ✕ on the selected section (top left)
+  song.del = null;
+  const sr = song.rects[song.sel];
+  if (sr && !songOn() && !moving && sr.w >= 26) {
+    song.del = { x: sr.x + 9, y: T.y + 9 };
+    fill(ORANGE); roughEllipse(song.del.x, song.del.y, 8, 8, 1520, 0.5);
+    stroke(PAPER); strokeWeight(2); strokeCap(ROUND);
+    line(song.del.x - 3, song.del.y - 3, song.del.x + 3, song.del.y + 3); line(song.del.x + 3, song.del.y - 3, song.del.x - 3, song.del.y + 3);
+    noStroke();
+  }
+}
+// A section: a sheet of paper, the songs it plays (their motifs), ×loops,
+// and a grip on its right edge (its length)
+function drawSection(sec, x, w, i, lifted) {
+  const T = L.track, y = T.y, h = T.h, ww = Math.max(4, w - 3);
+  const sel = i === song.sel;
+  if (lifted) { fill(0, 0, 0, 50); rect(x + 3, y + 4, ww, h, 3); }
+  if (sel) { fill(ORANGE); roughRect(x - 2, y - 2, ww + 4, h + 4, 1600 + sec.id, 1); }
+  // paper, every other one a shade bluer (neighbours apart)
+  fill(i % 2 ? '#dfe7f6' : PAPER); roughRect(x, y, ww, h, 1610 + sec.id, 1);
+  // a tick at each loop: the lengths it snaps to
+  const lw = w / sec.loops;
+  if (lw >= 5) {
+    stroke(DIM); strokeWeight(1);
+    for (let k = 1; k < sec.loops; k++) line(x + k * lw, y + 5, x + k * lw, y + h - 5);
+    noStroke();
+  }
+  // the songs (a motif per instrument heard), then ×N
+  const its = INSTS.map((inst) => sec.spec.dec.spots[inst]).filter((v) => v && !v.muted);
+  const d = Math.min(20, h * 0.38), n = its.length;
+  const left = sel && ww >= 26 ? 20 : 4; // room for the ✕
+  const room = ww - left - 10;
+  if (room >= d * 0.6) {
+    const step = n > 1 ? Math.min(d + 3, (room - d) / (n - 1)) : 0;
+    its.forEach((v, k) => {
+      const c = cardById(v.track);
+      const bx = x + left + d / 2 + k * step, by = y + 5 + d / 2;
+      fill(PAPER); stroke(BLUE); strokeWeight(1.2); ellipse(bx, by, d + 2); noStroke();
+      motif(c.i, bx, by, d * 0.3, 700 + c.i * 17);
+    });
+  }
+  fill(BLUE); textStyle(BOLD); textAlign(LEFT, BOTTOM); textSize(11);
+  const lab = `×${sec.loops}`;
+  if (textWidth(lab) + 14 <= ww) text(lab, x + 5, y + h - 3);
+  // the grip
+  stroke(BLUE); strokeWeight(1.5);
+  const gx = x + ww - 5;
+  if (ww >= 14) { line(gx, y + h * 0.55, gx, y + h - 7); line(gx - 3, y + h * 0.55, gx - 3, y + h - 7); }
+  noStroke();
+}
+// Where a dragged section would go: before the first section whose middle
+// is right of the finger
+function dropIndex(x, skip) {
+  const others = song.rects.filter((r) => r.i !== skip);
+  const k = others.findIndex((r) => x < r.x + r.w / 2);
+  return k < 0 ? others.length : k;
+}
+// The track's pointer: ✕, a section's right edge (resize), a section (tap
+// or drag). Returns a drag, or null
+function songDown(x, y) {
+  const T = L.track;
+  if (!T || !eng) return null;
+  if (song.del && Math.hypot(x - song.del.x, y - song.del.y) <= 15) return { kind: 'secdel', i: song.sel };
+  if (y < T.y - 6 || y > T.y + T.h + 6) return null;
+  const pps = songScale();
+  // the edge first (12 px each side of it), the nearest one
+  let edge = null;
+  song.rects.forEach((r) => { if (Math.abs(x - (r.x + r.w - 3)) <= 12 && (!edge || Math.abs(x - (r.x + r.w)) < Math.abs(x - (edge.x + edge.w)))) edge = r; });
+  if (edge && y >= T.y + T.h * 0.3) {
+    const sec = song.sections[edge.i];
+    return { kind: 'resize', i: edge.i, sec, x0: x, loops0: sec.loops, pps, unitPx: sec.plan.unit * pps };
+  }
+  const r = song.rects.find((q) => x >= q.x && x <= q.x + q.w);
+  if (r) return { kind: 'sec', i: r.i, sx: x, x, moved: false, offx: x - r.x };
+  return null;
+}
+function songMove(x) {
+  const d = drag;
+  if (d.kind === 'resize') {
+    const n = Math.min(LOOPS_MAX, Math.max(1, Math.round(d.loops0 + (x - d.x0) / d.unitPx)));
+    if (n !== d.sec.loops) { setLoops(d.sec, n); say(`Section ${d.i + 1} : ${n} boucle${n > 1 ? 's' : ''}`, 1200); }
+    return;
+  }
+  d.x = x;
+  if (!d.moved && Math.abs(x - d.sx) > 8) { d.moved = true; song.sel = d.i; }
+}
+function songUp(d) {
+  if (d.kind === 'secdel') return removeSection(d.i);
+  if (d.kind === 'resize') return;
+  if (!d.moved) return tapSection(d.i);
+  moveSection(d.i, dropIndex(d.x, d.i));
+}
+
 // ---------- p5 ----------
 function setup() {
   pixelDensity(Math.min(2, displayDensity()));
@@ -1157,6 +1539,8 @@ function setup() {
   c.elt.addEventListener('pointercancel', up);
   c.elt.addEventListener('contextmenu', (e) => e.preventDefault());
   $('keep-share').addEventListener('click', shareKeep);
+  $('keep-add').addEventListener('click', () => { if (addSection()) closeKeep(); });
+  $('keep-replace').addEventListener('click', () => { if (replaceSection(song.sel)) closeKeep(); });
   $('keep-close').addEventListener('click', closeKeep);
   // Space: play / stop (no page scroll, no auto-repeat; not while the panel is open)
   window.addEventListener('keydown', (e) => {
@@ -1176,6 +1560,8 @@ function setup() {
     loadPresetFromHash();
   }).catch((err) => { loadError = String(err); console.error(err); });
   window.spots = spots;
+  window.song = song;
+  window.songApi = { addSection, replaceSection, removeSection, moveSection, setLoops, playSong, stopSong, exportSong, renderedSong, tapSection, songLength, secDur };
   window.table = { encodePreset, decodePreset, applyPreset, openKeep, presetLink, stepPart, get presetPending() { return presetPending; }, toggleAlign, get sliders() { return !!L.sliders; }, get compact() { return !!L.compact; }, get issues() { return compactIssues; }, singleSong, tapToken, get running() { return running; }, get tempoOn() { return tempoOn; }, get keyOn() { return keyOn; }, toggleKey, synthShift, wholeTrack, choosePart, randomTable, rollTable, mainButton, offered, plays, toggleTempo, rowSpotAt };
   layout();
 }
@@ -1362,7 +1748,7 @@ const CATS = {
 function catMode(s) {
   if (!s.track) return 'sleep';
   if (s.muted) return 'muted';
-  return running && s.voice ? 'play' : 'idle';
+  return (running && s.voice) || songOn() ? 'play' : 'idle';
 }
 function catPen(c, r) {
   if (c.line) { stroke(c.line); strokeWeight(Math.max(0.8, r * 0.018)); } else noStroke();
@@ -1583,8 +1969,8 @@ function drawSpot(s) {
   // the instrument (and its stars) left of the volume slider
   const sx = L.sliders ? 14 : 0; // room for the slider on the right
   const r = Math.min((s.w / 2 - (L.sliders ? 26 : 6)) / 1.1, area * 0.42);
-  const on = !!(s.track && running);
-  const lv = on && s.voice && s.voice.ready ? s.voice.level() : 0;
+  const on = !!(s.track && (running || songOn()));
+  const lv = songOn() ? (s.muted ? 0 : song.level) : on && s.voice && s.voice.ready ? s.voice.level() : 0;
   s.pulse = lerp(s.pulse, lv, 0.35);
   s.shake *= 0.88;
   const hovered = drag && drag.moved && spotAt(drag.x, drag.y) === s;
@@ -1875,6 +2261,10 @@ function down(e) {
   }
   const kp = buttons.keep;
   if (kp && x >= kp.x && x <= kp.x + kp.w && y >= kp.y && y <= kp.y + kp.h) { drag = { kind: 'keep' }; return; }
+  if (inRect(buttons.songPlay, x, y)) { drag = { kind: 'songplay' }; return; }
+  if (inRect(buttons.export, x, y)) { drag = { kind: 'export' }; return; }
+  const sd = songDown(x, y);
+  if (sd) { drag = sd; e.target.setPointerCapture(e.pointerId); return; }
   if (L.compact) { // the ‹ › under an instrument
     for (const s of spots) {
       if (!s.track || !s.arrows) continue;
@@ -1924,6 +2314,7 @@ function move(e) {
     return setKnob(drag.k, drag.v0 + ((drag.y0 - y) + (x - drag.x0)) / 140);
   }
   if (drag && drag.kind === 'slider') return setVol(drag.s, pos(e).y);
+  if (drag && (drag.kind === 'resize' || drag.kind === 'sec')) return songMove(pos(e).x);
   if (!drag || !drag.card) return;
   const { x, y } = pos(e);
   drag.x = x; drag.y = y;
@@ -1940,6 +2331,9 @@ function up(e) {
   if (d.kind === 'slider') return;
   if (d.kind === 'play') return mainButton();
   if (d.kind === 'keep') return openKeep();
+  if (d.kind === 'songplay') return playSong();
+  if (d.kind === 'export') return exportSong();
+  if (d.kind === 'resize' || d.kind === 'sec' || d.kind === 'secdel') return songUp(d);
   if (d.kind === 'arrow') return stepPart(d.s, d.dir);
   if (d.kind === 'dice') { hatPop = millis(); return randomTable(); }
   if (d.kind === 'tempo') return toggleAlign();
