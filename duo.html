@@ -499,6 +499,7 @@ function randomTable() {
 function mainButton() {
   if (!eng) return;
   eng.unlock();
+  leaveSong();
   if (!started) { started = true; hint = HINT1; }
   if (!occupied().length) return wholeTrack(DEFAULT_TRACK);
   if (running) { stopTable(); say('Silence — la table reste prête'); } else { startTable(); say('Ça repart, tous ensemble'); }
@@ -1211,7 +1212,7 @@ function stepPart(s, dir) {
 // song from the top, in a loop, ⤓ MP3 exports it: both from the same
 // offline rendering (engine renderSong), so the file is what was heard
 const SONG_MAX = 40, LOOPS_MAX = 32;
-const song = { sections: [], sel: -1, player: null, rendered: null, key: '', job: null, busy: '', progress: 0, rects: [], level: 0, at: -1 };
+const song = { sections: [], sel: -1, player: null, rendered: null, key: '', job: null, busy: '', progress: 0, rects: [], level: 0, at: -1, before: null };
 let secSeq = 0;
 const songOn = () => !!(song.player && song.player.playing);
 // A section from a preset code: its pieces (as the table would play them:
@@ -1264,6 +1265,7 @@ function addSection(code = encodePreset()) {
 let addPop = -1e9, modPop = -1e9;
 function keepTable() {
   if (!eng) return;
+  leaveSong(); // the table being made, not the section the song was playing
   if (addSection()) { addPop = millis(); presetPending = false; }
 }
 // MODIFIER only while the table holds unsaved changes to the section it
@@ -1299,6 +1301,7 @@ function removeSection(i) {
   say(`Section ${i + 1} retirée`);
 }
 function undoRemove() {
+  leaveSong();
   const u = song.undo;
   song.undo = null;
   if (!u || song.sections.length >= SONG_MAX) return;
@@ -1335,7 +1338,7 @@ async function renderedSong() {
 }
 async function playSong() {
   if (song.busy) return;
-  if (songOn()) { stopSong(); return say('Morceau arrêté'); }
+  if (songOn()) { leaveSong(); return say('Morceau arrêté'); }
   if (!song.sections.length) return say('Le morceau est vide : touchez + AJOUTER pour y mettre la table', 3500);
   const key = songKey();
   song.busy = 'play'; song.progress = 0;
@@ -1343,6 +1346,7 @@ async function playSong() {
   try { r = await renderedSong(); } catch (e) { console.error(e); return say('Le morceau ne se prépare pas'); } finally { song.busy = ''; }
   if (!r || songKey() !== key) return; // changed meanwhile
   stopTable();
+  song.before = unsavedTable();
   startSongAt(r, 0); // always from the top (owner, 2026-12-18); the track then takes you anywhere
   say('Le morceau en boucle · touchez la piste pour y aller', 3500);
 }
@@ -1371,14 +1375,40 @@ function stopSong() {
   if (song.player) song.player.stop();
   song.player = null;
 }
-// While the song plays: its section on the table (the cats play it)
+// The table's code when no section holds it: work to give back after the song
+function unsavedTable() {
+  const code = encodePreset(), sec = song.sections.find((s) => s.id === song.loaded);
+  return occupied().length && !(sec && sec.code === code) ? { code, id: song.loaded, sel: song.sel } : null;
+}
+// The song stops, and the table, the selected section and song.loaded agree
+// again (else Modifier writes one section's table over another): the unsaved
+// table from before the song if there was one (returns true), else the
+// section that was playing, whole (its effects, tempo and pitches too)
+function leaveSong() {
+  if (!songOn()) return false;
+  followSong(); // a section just tapped, before the next frame
+  const was = song.before, sec = song.sections[song.at];
+  stopSong();
+  song.before = null;
+  if (was) {
+    applyPreset(decodePreset(was.code));
+    song.loaded = was.id; song.sel = was.sel;
+  } else if (sec) {
+    applyPreset(sec.spec.dec);
+    song.loaded = sec.id; song.sel = song.sections.indexOf(sec);
+  }
+  presetPending = false; hint = HINT1;
+  return !!was;
+}
+// While the song plays: its section on the table (the cats play it), and
+// selected on the track
 function followSong() {
   if (!songOn() || !song.rendered) { song.level = 0; song.at = -1; return null; }
   const t = song.player.position();
   song.level = song.player.level();
   const i = song.rendered.marks.findIndex((m) => t >= m.t0 && t < m.t0 + m.dur);
   if (i >= 0 && i !== song.at) {
-    song.at = i;
+    song.at = song.sel = i;
     const d = song.sections[i].spec.dec;
     INSTS.forEach((inst) => {
       const s = spotOf(inst), v = d.spots[inst];
@@ -1592,7 +1622,8 @@ function songDown(x, y) {
   song.rects.forEach((r) => { if (Math.abs(x - (r.x + r.w - 3)) <= 12 && (!edge || Math.abs(x - (r.x + r.w)) < Math.abs(x - (edge.x + edge.w)))) edge = r; });
   if (edge && y >= T.y + T.h * 0.3) {
     const sec = song.sections[edge.i];
-    return { kind: 'resize', i: edge.i, sec, x0: x, loops0: sec.loops, pps, unitPx: sec.plan.unit * pps };
+    const on = song.rects.find((q) => x >= q.x && x < q.x + q.w) || edge;
+    return { kind: 'resize', i: edge.i, tap: on.i, moved: false, sec, x0: x, loops0: sec.loops, pps, unitPx: sec.plan.unit * pps };
   }
   const r = song.rects.find((q) => x >= q.x && x <= q.x + q.w);
   if (r) return { kind: 'sec', i: r.i, sx: x, x, moved: false, offx: x - r.x };
@@ -1601,6 +1632,7 @@ function songDown(x, y) {
 function songMove(x) {
   const d = drag;
   if (d.kind === 'resize') {
+    if (Math.abs(x - d.x0) > 4) d.moved = true;
     const n = Math.min(LOOPS_MAX, Math.max(1, Math.round(d.loops0 + (x - d.x0) / d.unitPx)));
     if (n !== d.sec.loops) { setLoops(d.sec, n); say(`Section ${d.i + 1} : ${n} boucle${n > 1 ? 's' : ''}`, 1200); }
     return;
@@ -1611,7 +1643,7 @@ function songMove(x) {
 function songUp(d) {
   if (d.kind === 'secdel') return removeSection(d.i);
   if (d.kind === 'undo') return undoRemove();
-  if (d.kind === 'resize') return;
+  if (d.kind === 'resize') return d.moved ? undefined : tapSection(d.tap); // a tap near an edge: the section under it
   if (!d.moved) return tapSection(d.i);
   moveSection(d.i, dropIndex(d.x, d.i));
 }
@@ -2341,7 +2373,11 @@ function down(e) {
   if (!started) { started = true; hint = HINT1; }
   eng.unlock();
   // the table touched while the song plays (not the song's band): the song stops
-  if (songOn() && buttons.keep && y < buttons.keep.y - 4) { stopSong(); say('Morceau arrêté : à vous la table'); }
+  // (an unsaved table comes back: this touch was for the one shown, ignore it)
+  if (songOn() && buttons.keep && y < buttons.keep.y - 4) {
+    if (leaveSong()) return say('Morceau arrêté : votre table est revenue');
+    say('Morceau arrêté : à vous la table');
+  }
   if (onButton(buttons.play, x, y)) { drag = { kind: 'play' }; return; }
   if (buttons.dice && onButton(buttons.dice, x, y)) { drag = { kind: 'dice' }; return; }
   const rs = buttons.reset;
